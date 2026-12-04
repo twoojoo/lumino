@@ -180,3 +180,28 @@ func TestSQLiteRegressDateEdit(t *testing.T) {
 		t.Errorf("preview %q %v", q, args)
 	}
 }
+
+// An empty BLOB is not NULL (modernc.org/sqlite < v1.63 returned nil).
+func TestSQLiteRegressEmptyBlob(t *testing.T) {
+	conn, err := sqliteOpen(t, filepath.Join(t.TempDir(), "blob.sqlite"), map[string]string{"create": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := conn.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sqliteExec(t, s, "CREATE TABLE t (id INTEGER PRIMARY KEY, b BLOB)")
+	sqliteExec(t, s, "INSERT INTO t VALUES (1, x''), (2, NULL)")
+	_, rows, err := dbtest.Query(context.Background(), s, "SELECT b FROM t ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := rows[0][0].([]byte); !ok || b == nil || len(b) != 0 {
+		t.Fatalf("empty BLOB read as %#v", rows[0][0])
+	}
+	if rows[1][0] != nil {
+		t.Fatalf("NULL BLOB read as %#v", rows[1][0])
+	}
+}

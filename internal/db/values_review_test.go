@@ -13,6 +13,12 @@ func TestNormalizeReviewCases(t *testing.T) {
 	if v := Normalize(float32(0.1)); v != 0.1 {
 		t.Errorf("float32: %v", v)
 	}
+	if v, ok := Normalize([]byte{}).([]byte); !ok || v == nil {
+		t.Errorf("empty bytes normalized to %#v", Normalize([]byte{}))
+	}
+	if v := Normalize([]byte(nil)); v != nil {
+		t.Errorf("nil bytes normalized to %#v", v)
+	}
 	var p *nilStringer
 	if v := Normalize(p); v != nil {
 		t.Errorf("typed nil Stringer: %v", v)

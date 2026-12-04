@@ -124,6 +124,8 @@ func KindOf(t string) db.Kind {
 		return db.KindBytes
 	case "BOOLEAN":
 		return db.KindBool
+	case "ARRAY":
+		return db.KindArray
 	}
 	return db.KindOther
 }
@@ -139,8 +141,18 @@ func adjustColumn(c *db.Column) {
 // []byte only for CHARACTER SET OCTETS (BINARY/VARBINARY): those stay bytes
 // (the connection charset is UTF8, so every other text value is a string).
 func convert(col *db.Column, v any) any {
-	if x, ok := v.(string); ok && col.DBType == "TEXT" {
-		return strings.TrimRight(x, " ") // CHAR(n) padding; VARCHAR keeps its spaces
+	switch x := v.(type) {
+	case string:
+		if col != nil && col.DBType == "TEXT" {
+			return strings.TrimRight(x, " ") // CHAR(n) padding; VARCHAR keeps its spaces
+		}
+	case firebirdsql.ArrayValue:
+		// array columns: the elements in storage order (multi-dimensional
+		// arrays are flattened by the driver)
+		if x.IsNull() {
+			return nil
+		}
+		return append([]any(nil), x.Elements...)
 	}
 	return v
 }
