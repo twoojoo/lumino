@@ -232,6 +232,8 @@ func (l *SQLLanguage) Explain(stmt string) (string, error) {
 	switch l.D.Name() {
 	case "sqlite":
 		prefix = "EXPLAIN QUERY PLAN "
+	case "clickhouse":
+		prefix = "EXPLAIN indexes = 1 " // the plan with the parts and granules each index skips
 	case "oracle", "sqlserver", "firebird", "cql":
 		return "", fmt.Errorf("explain is not available for %s: %w", l.D.Name(), ErrNotSupported)
 	}

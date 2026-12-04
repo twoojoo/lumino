@@ -206,7 +206,7 @@ func (sp *splitter) run() []Statement {
 				if up == "BEGIN" {
 					body = true
 				}
-			case "APPLY":
+			case "APPLY", "COMMIT": // APPLY BATCH; COMMIT TRANSACTION (Cassandra 6)
 				if sp.o.ApplyEndsBlock {
 					depth = max(0, depth-1)
 				}

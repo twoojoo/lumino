@@ -38,7 +38,8 @@ CREATE TABLE lumino_test.all_types (
     c_tstz Nullable(DateTime64(6, 'Europe/Rome')),
     c_uuid Nullable(UUID),
     c_arr Array(Int32),
-    c_ubig UInt64
+    c_ubig UInt64,
+    c_time Nullable(Time)
 ) ENGINE = MergeTree ORDER BY id;
 INSERT INTO lumino_test.all_types (id) VALUES (1);
 

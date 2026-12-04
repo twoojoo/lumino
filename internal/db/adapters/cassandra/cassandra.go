@@ -151,6 +151,9 @@ func kindOf(t gocql.Type) db.Kind {
 // kindOfName maps type names from system_schema.
 func kindOfName(t string) db.Kind {
 	l := strings.ToLower(strings.TrimSpace(t))
+	if strings.HasPrefix(l, "vector<float,") || strings.HasPrefix(l, "vector<double,") {
+		return db.KindVector
+	}
 	if i := strings.IndexByte(l, '<'); i > 0 {
 		if strings.HasPrefix(l, "frozen<") {
 			return kindOfName(l[7 : len(l)-1])
@@ -416,7 +419,11 @@ func (s *session) Execute(ctx context.Context, stmt string, args ...any) (db.Res
 	it := q.Iter()
 	r := &result{it: it, cancel: cancel, affected: -1}
 	for _, ci := range it.Columns() {
-		r.cols = append(r.cols, db.Column{Name: ci.Name, DBType: typeName(ci.TypeInfo, false), Kind: kindOf(ci.TypeInfo.Type()), Nullable: true})
+		k := kindOf(ci.TypeInfo.Type())
+		if isVector(ci.TypeInfo) {
+			k = db.KindVector
+		}
+		r.cols = append(r.cols, db.Column{Name: ci.Name, DBType: typeName(ci.TypeInfo, false), Kind: k, Nullable: true})
 		r.types = append(r.types, ci.TypeInfo)
 	}
 	if len(r.cols) == 0 {

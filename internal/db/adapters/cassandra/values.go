@@ -90,8 +90,27 @@ func value(ti gocql.TypeInfo, v any) any {
 		return append([]byte{}, x...)
 	case gocql.Duration:
 		return formatDuration(x)
+	case []float32: // vector<float, n>
+		if x == nil {
+			return nil
+		}
+		return db.FormatVector(x)
+	case []float64:
+		if _, vec := ti.(gocql.VectorType); vec && x != nil {
+			return db.FormatVector(x)
+		}
 	}
 	return db.Normalize(v)
+}
+
+// isVector reports whether a type is a vector of floats (KindVector).
+func isVector(ti gocql.TypeInfo) bool {
+	vt, ok := ti.(gocql.VectorType)
+	if !ok {
+		return false
+	}
+	st := vt.SubType.Type()
+	return st == gocql.TypeFloat || st == gocql.TypeDouble
 }
 
 func formatTimeOfDay(x time.Duration) string {
@@ -243,6 +262,15 @@ func prepare(cv db.ColValue) any {
 			return db.Raw(gocql.UUID(x).String())
 		}
 		return bad("not a UUID")
+	case db.KindVector:
+		if x, ok := v.(string); ok {
+			t, err := db.ParseVector(x)
+			if err != nil {
+				return bad("%v", err)
+			}
+			return db.Raw(t) // a CQL vector literal: [1,2.5]
+		}
+		return bad("not a vector")
 	case db.KindTime:
 		switch x := v.(type) {
 		case string:

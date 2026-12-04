@@ -90,7 +90,7 @@ services:
       retries: 120
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.8
+    image: clickhouse/clickhouse-server:26.8
     environment:
       CLICKHOUSE_USER: lumino
       CLICKHOUSE_PASSWORD: lumino
@@ -111,8 +111,9 @@ services:
     ports: ["127.0.0.1:55050:3050"]
 
   scylla:
-    image: scylladb/scylla:6.2
-    command: --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+    image: scylladb/scylla:2026.1
+    # no write refusals on nearly full disks (2025.4+ guardrail)
+    command: --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1 --critical-disk-utilization-level 1
     ports: ["127.0.0.1:55042:9042"]
 
   cassandra:
