@@ -215,6 +215,9 @@ var operators = []string{
 	"$set", "$unset", "$inc", "$mul", "$rename", "$push", "$pull", "$addToSet", "$pop", "$min", "$max", "$currentDate", "$setOnInsert",
 	"$match", "$project", "$group", "$sort", "$limit", "$skip", "$unwind", "$lookup", "$addFields", "$count", "$facet",
 	"$bucket", "$sortByCount", "$replaceRoot", "$out", "$merge", "$sum", "$avg", "$first", "$last",
+	"$searchMeta", "$vectorSearch", "$rankFusion", "$scoreFusion", "$unionWith", "$densify", "$fill", "$setWindowFields",
+	"$documents", "$changeStream", "$collStats", "$indexStats", "$currentOp", "$querySettings", "$listSearchIndexes",
+	"$subtype", "$createObjectId", "$toHashedIndexKey", "$median", "$percentile", "$bitAnd", "$bitOr",
 }
 
 func (*language) Types() []string { return operators }

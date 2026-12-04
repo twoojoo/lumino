@@ -314,3 +314,17 @@ func TestLazyDocuments(t *testing.T) {
 		t.Fatalf("node %+v", n)
 	}
 }
+
+// An explicit collation {locale: "simple"} (listed by some servers,
+// SERVER-89953) is the default: not an option that sets indexes apart.
+func TestOptionsKeySimpleCollation(t *testing.T) {
+	simple := bson.D{{Key: "v", Value: 2}, {Key: "key", Value: bson.D{{Key: "a", Value: 1}}}, {Key: "name", Value: "a_1"},
+		{Key: "collation", Value: bson.D{{Key: "locale", Value: "simple"}}}}
+	if k := optionsKey(simple); k != "" {
+		t.Errorf("simple collation counted as an option: %q", k)
+	}
+	fr := bson.D{{Key: "collation", Value: bson.D{{Key: "locale", Value: "fr"}, {Key: "strength", Value: 2}}}}
+	if k := optionsKey(fr); k == "" {
+		t.Error("a real collation is an option")
+	}
+}

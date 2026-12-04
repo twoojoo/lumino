@@ -132,8 +132,10 @@ services:
 
   # single-node replica set (transactions, change streams); the health
   # check initiates it. Clients connect directly (directConnection).
+  # the current major release; the secure set and the sharded cluster stay
+  # on 8.0 (long-term support line)
   mongo:
-    image: mongo:8.0
+    image: mongo:9.0
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports: ["127.0.0.1:55017:27017"]
     healthcheck:
