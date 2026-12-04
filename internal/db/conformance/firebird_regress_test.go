@@ -173,3 +173,24 @@ func TestFirebirdRegressIdentityDDL(t *testing.T) {
 		t.Fatalf("identity start: %v %v", rows, err)
 	}
 }
+
+// Binary BLOBs that are empty but not NULL must stay empty (driver #316:
+// protocol 19 servers returned nil), and array columns are read as lists.
+func TestFirebirdRegressEmptyBlobAndArray(t *testing.T) {
+	_, s := fbRegressConn(t)
+	ctx := context.Background()
+	fbExec(t, s, "RECREATE TABLE lumino_blob_arr (id INTEGER NOT NULL PRIMARY KEY, b BLOB SUB_TYPE BINARY, a INTEGER[3])")
+	t.Cleanup(func() { fbExec(t, s, "DROP TABLE lumino_blob_arr") })
+	fbExec(t, s, "INSERT INTO lumino_blob_arr (id, b) VALUES (1, x'')")
+	fbExec(t, s, "INSERT INTO lumino_blob_arr (id, b) VALUES (2, NULL)")
+	_, rows, err := dbtest.Query(ctx, s, "SELECT id, b, a FROM lumino_blob_arr ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := rows[0][1].([]byte); !ok || b == nil || len(b) != 0 {
+		t.Fatalf("empty BLOB read as %#v", rows[0][1])
+	}
+	if rows[1][1] != nil || rows[0][2] != nil {
+		t.Fatalf("NULL BLOB/array read as %#v / %#v", rows[1][1], rows[0][2])
+	}
+}

@@ -168,7 +168,7 @@ var dsnParams = func() map[string]string {
 	m := map[string]string{}
 	for _, k := range strings.Fields(`allowCleartextPasswords allowFallbackToPlaintext allowNativePasswords
 		allowOldPasswords charset checkConnLiveness clientFoundRows collation compress connectionAttributes
-		interpolateParams loc maxAllowedPacket readTimeout rejectReadOnly serverPubKey timeTruncate timeout tls
+		interpolateParams loc maxAllowedPacket readTimeout rejectReadOnly serverPubKey timeTruncate timeout tinyInt1IsBool tls
 		writeTimeout`) {
 		m[strings.ToLower(k)] = k
 	}

@@ -122,6 +122,21 @@ func (d *dialect) Literal(v any, k db.Kind) string {
 
 var querySeq atomic.Int64
 
+// versionAtLeast reports whether a version() string (25.8.1.1) is at least
+// major.minor.
+func versionAtLeast(ver string, major, minor int) bool {
+	p := strings.SplitN(ver, ".", 3)
+	if len(p) < 2 {
+		return false
+	}
+	ma, err1 := strconv.Atoi(p[0])
+	mi, err2 := strconv.Atoi(p[1])
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	return ma > major || ma == major && mi >= minor
+}
+
 func newQueryID() string {
 	return fmt.Sprintf("lumino-%d-%d", time.Now().UnixNano(), querySeq.Add(1))
 }
@@ -226,6 +241,13 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		return nil, mapError(err)
 	}
 	ver, _ := sqlbase.One(ctx, sdb, "SELECT version()")
+	// clickhouse-go refuses the legacy Native serialization of the shared
+	// parts of JSON and Dynamic columns: from 25.6 the server sends them
+	// flattened on request (not settable on readonly=1 users)
+	var stmtSettings ch.Settings
+	if ro, _ := sqlbase.One(ctx, sdb, "SELECT getSetting('readonly')"); versionAtLeast(ver, 25, 6) && ro != "1" {
+		stmtSettings = ch.Settings{"output_format_native_use_flattened_dynamic_and_json_serialization": 1}
+	}
 	dia := newDialect()
 	h := sqlbase.Hooks{
 		Kind:     KindOf,
@@ -245,6 +267,9 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		// cancelling the context drops the connection: kill by query id
 		StatementContext: func(ctx context.Context) (context.Context, string) {
 			id := newQueryID()
+			if stmtSettings != nil {
+				return ch.Context(ctx, ch.WithQueryID(id), ch.WithSettings(stmtSettings)), id
+			}
 			return ch.Context(ctx, ch.WithQueryID(id)), id
 		},
 		Cancel: func(ctx context.Context, sdb *sql.DB, id string) bool {

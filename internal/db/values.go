@@ -293,7 +293,11 @@ func Normalize(v any) any {
 	case nil, string, int64, uint64, float64, bool, time.Time, []any, map[string]any:
 		return v
 	case []byte:
-		return append([]byte(nil), x...) // drivers reuse buffers
+		// drivers reuse buffers; an empty value stays non-nil (nil is NULL)
+		if x == nil {
+			return nil
+		}
+		return append(make([]byte, 0, len(x)), x...)
 	case int:
 		return int64(x)
 	case int8:
