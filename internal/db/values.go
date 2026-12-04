@@ -60,6 +60,11 @@ func FormatValue(v any, k Kind) string {
 	case nil:
 		return "NULL"
 	case string:
+		if k == KindVector { // Oracle FROM_VECTOR: [1.0E+000,5.0E-001]
+			if v, err := ParseVector(x); err == nil {
+				return v
+			}
+		}
 		return x
 	case []byte:
 		if k == KindVector {

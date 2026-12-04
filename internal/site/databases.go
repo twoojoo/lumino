@@ -196,10 +196,14 @@ GO`,
 		},
 		Highlights: []string{
 			"Schemas, tables, views, materialized views, functions, procedures, sequences and triggers in the navigator.",
-			"Binds written as :name are highlighted as parameters.",
+			"Binds written as :name are highlighted as parameters; q'[…]' strings and JavaScript MLE modules (up to the / line) are split correctly.",
+			"VECTOR columns (Oracle AI Database 26ai) shown and edited as [1, 0.5, …] text, with their dimensions and format in the table view.",
 			"Server-side cancel of long statements.",
 			"Manual transactions with commit and rollback; inline editing reviewed as SQL.",
 			"TLS and SSH tunnels.",
+		},
+		Notes: []string{
+			"go-ora can't read VECTOR values yet: the table view selects them with FROM_VECTOR, in the console write FROM_VECTOR(column) yourself.",
 		},
 		ExampleTitle: "PL/SQL with /",
 		Example: `CREATE OR REPLACE PROCEDURE raise_balance(p_id NUMBER, p_amount NUMBER) AS
@@ -385,6 +389,7 @@ SELECT * FROM metrics.readings WHERE sensor_id = 7 AND day = '2026-10-01' LIMIT 
 		},
 		Notes: []string{
 			"The data grid is read-only for Trino: run INSERT/UPDATE statements from the console where the connector supports them.",
+			"A console opened on a schema of the navigator runs in that catalog and schema (USE catalog.schema).",
 		},
 		ExampleTitle: "A federated query",
 		Example: `SELECT o.order_id, c.name, o.total

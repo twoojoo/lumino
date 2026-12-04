@@ -26,11 +26,12 @@ import (
 // ConsoleTab is a SQL console: an editor bound to a dedicated session,
 // with streamed results.
 type ConsoleTab struct {
-	a      *App
-	connID string
-	schema string
-	ed     *CodeEditor
-	title  string
+	a       *App
+	connID  string
+	schema  string
+	catalog string // "" = the connection's (Trino consoles opened on a catalog)
+	ed      *CodeEditor
+	title   string
 
 	sess     db.Session
 	sessGen  int
@@ -83,7 +84,7 @@ type consoleMsg struct {
 }
 
 func newConsoleTab(a *App, st prefs.TabState) *ConsoleTab {
-	t := &ConsoleTab{a: a, connID: st.ConnID, schema: st.Schema, split: 0.45, manual: st.Manual}
+	t := &ConsoleTab{a: a, connID: st.ConnID, schema: st.Schema, catalog: st.Catalog, split: 0.45, manual: st.Manual}
 	t.ed = newCodeEditor(a, st.Text)
 	t.ed.OnCommand = t.command
 	t.ed.Completer = t.complete
@@ -178,7 +179,9 @@ func (t *ConsoleTab) Dirty() string {
 
 func (t *ConsoleTab) StatusInfo() string {
 	var parts []string
-	if t.schema != "" {
+	if t.schema != "" && t.catalog != "" {
+		parts = append(parts, "schema "+t.catalog+"."+t.schema)
+	} else if t.schema != "" {
 		parts = append(parts, "schema "+t.schema)
 	}
 	mode := "auto-commit"
@@ -196,7 +199,7 @@ func (t *ConsoleTab) StatusInfo() string {
 }
 
 func (t *ConsoleTab) State() prefs.TabState {
-	return prefs.TabState{Kind: "console", ConnID: t.connID, Schema: t.schema, Text: t.ed.Text(), Title: t.title, Manual: t.manual}
+	return prefs.TabState{Kind: "console", ConnID: t.connID, Schema: t.schema, Catalog: t.catalog, Text: t.ed.Text(), Title: t.title, Manual: t.manual}
 }
 
 func (t *ConsoleTab) Disconnected() {
@@ -261,7 +264,7 @@ func (t *ConsoleTab) withSession(then func(db.Session), failed func(error)) {
 		}
 		t.opening = true
 		conn, gen := cs.conn, cs.gen
-		schema := t.schema
+		schema, catalog := t.schema, t.catalog
 		ro := a.connReadOnly(t.connID)
 		t.lang = conn.Language()
 		t.ed.setLanguage(t.lang)
@@ -271,7 +274,11 @@ func (t *ConsoleTab) withSession(then func(db.Session), failed func(error)) {
 			defer cancel()
 			s, err := conn.Session(ctx)
 			var warn error
-			if err == nil && schema != "" {
+			if cs, ok := s.(db.CatalogSession); err == nil && ok && catalog != "" {
+				if e := cs.SetCurrentCatalog(ctx, catalog, schema); e != nil && !errors.Is(e, db.ErrNotSupported) {
+					warn = e
+				}
+			} else if err == nil && schema != "" {
 				if e := s.SetCurrentSchema(ctx, schema); e != nil && !errors.Is(e, db.ErrNotSupported) {
 					warn = e
 				}

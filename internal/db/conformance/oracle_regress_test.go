@@ -80,3 +80,67 @@ func TestOracleRegressDateKey(t *testing.T) {
 		})
 	}
 }
+
+// Oracle 23ai VECTOR columns: the catalog type, browsing (go-ora can't
+// read the type, sijms/go-ora#653: the browse query selects FROM_VECTOR)
+// and editing as "[a,b,…]" text.
+func TestOracleRegressVector(t *testing.T) {
+	needs(t, "127.0.0.1:55521")
+	tg := dbtest.Targets()["oracle"]
+	cfg := tg.Config
+	ctx := context.Background()
+	conn, err := db.Open(ctx, &cfg, db.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	s, err := conn.Session(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	drop := func() {
+		_, _, _ = dbtest.Query(ctx, s, "BEGIN EXECUTE IMMEDIATE 'DROP TABLE lumino_regress_vec PURGE'; EXCEPTION WHEN OTHERS THEN NULL; END;")
+	}
+	drop()
+	defer drop()
+	pgrExec(t, s, "CREATE TABLE lumino_regress_vec (id NUMBER(5) PRIMARY KEY, v VECTOR(3, FLOAT32), w VECTOR)")
+	pgrExec(t, s, "INSERT INTO lumino_regress_vec VALUES (1, '[1, 0.5, -2.25]', '[3]')")
+	pgrExec(t, s, "COMMIT")
+	ref := db.ObjectRef{Schema: tg.Schema, Name: "LUMINO_REGRESS_VEC", Type: db.ObjTable}
+	info, err := conn.Catalog().Table(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := info.Columns[1]; c.Type != "VECTOR(3, FLOAT32)" || c.Kind != db.KindVector {
+		t.Fatalf("column %+v", c)
+	}
+	if c := info.Columns[2]; c.Type != "VECTOR(*, *)" {
+		t.Fatalf("column %+v", c)
+	}
+	read := func() string {
+		t.Helper()
+		q, err := conn.Language().Browse(ref, db.BrowseQuery{Columns: info.Columns})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, rows, err := dbtest.Query(ctx, s, q)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("%s: %v %v", q, rows, err)
+		}
+		return db.FormatValue(rows[0][1], db.KindVector)
+	}
+	if v := read(); v != "[1,0.5,-2.25]" {
+		t.Fatalf("vector %q", v)
+	}
+	_, err = db.Apply(ctx, s, conn, ref, []db.Change{{Op: db.OpUpdate,
+		Key:    []db.ColValue{{Column: "ID", Kind: db.KindInt, Value: int64(1)}},
+		Values: []db.ColValue{{Column: "V", Kind: db.KindVector, Value: "[4,5,6.5]"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgrExec(t, s, "COMMIT")
+	if v := read(); v != "[4,5,6.5]" {
+		t.Fatalf("edited vector %q", v)
+	}
+}

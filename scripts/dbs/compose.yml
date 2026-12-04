@@ -78,7 +78,7 @@ services:
     ports: ["127.0.0.1:55433:1433"]
 
   oracle:
-    image: gvenzl/oracle-free:23-slim-faststart
+    image: gvenzl/oracle-free:23.26.4-slim-faststart
     environment:
       ORACLE_PASSWORD: lumino
       APP_USER: lumino
@@ -223,7 +223,7 @@ services:
     ports: ["127.0.0.1:55018:27017"]
 
   trino:
-    image: trinodb/trino:476
+    image: trinodb/trino:484
     ports: ["127.0.0.1:55080:8080"]
 
   # SSH bastion for tunnel tests: user lumino / password lumino, or the

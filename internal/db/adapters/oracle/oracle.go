@@ -57,10 +57,12 @@ nvl nvl2 decode to_char to_date to_number to_timestamp to_clob trunc add_months 
 next_day sysdate systimestamp current_date instr substr lpad rpad initcap listagg regexp_like regexp_substr
 regexp_replace regexp_instr sys_context user uid rownum rowidtohex hextoraw rawtohex dbms_lob dbms_output
 json_value json_query json_table json_object json_arrayagg xmlagg
+to_vector from_vector vector_distance vector_dimension_count vector_dimension_format vector_norm
+cosine_distance inner_product l1_distance l2_distance
 `)...)
 
 var lexOptions = sqlx.Options{
-	ColonParams: true, SlashLine: true, BatchBlocks: true, BlockSemicolon: true,
+	ColonParams: true, SlashLine: true, BatchBlocks: true, BlockSemicolon: true, QQuotes: true,
 	BlockStart: func(w []string) bool {
 		if w[0] == "BEGIN" || w[0] == "DECLARE" {
 			return true
@@ -70,7 +72,7 @@ var lexOptions = sqlx.Options{
 		}
 		for _, x := range w[1:] {
 			switch x {
-			case "PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "TYPE":
+			case "PROCEDURE", "FUNCTION", "PACKAGE", "TRIGGER", "TYPE", "MLE": // MLE MODULE: JavaScript up to "/"
 				return true
 			case "OR", "REPLACE", "EDITIONABLE", "NONEDITIONABLE", "EDITIONING":
 				continue
@@ -87,7 +89,7 @@ func newDialect() *dialect {
 	d := &dialect{db.BaseDialect{
 		ID: "oracle", QuoteL: `"`, QuoteR: `"`, Fold: db.FoldUpper, Params: db.ParamColon, LexOpts: lexOptions,
 		Reserved: reserved, KeywordSet: keywords, FuncList: functions,
-		TypeList: strings.Fields("number varchar2 nvarchar2 char nchar date timestamp clob blob nclob raw long float binary_float binary_double integer interval boolean"),
+		TypeList: strings.Fields("number varchar2 nvarchar2 char nchar date timestamp clob blob nclob raw long float binary_float binary_double integer interval boolean json vector"),
 		BoolTrue: "1", BoolFalse: "0",
 		BytesLit: func(b []byte) string { return "HEXTORAW('" + strings.ToUpper(hex.EncodeToString(b)) + "')" },
 	}}
@@ -121,6 +123,15 @@ func (d *dialect) BuildChange(ref db.ObjectRef, ch db.Change, literal bool) (str
 	return db.StandardChange(d, ref, ch, literal)
 }
 
+// ReadExpr implements db.ColumnReader: go-ora can't read VECTOR columns
+// (sijms/go-ora#653), their text form can.
+func (d *dialect) ReadExpr(c db.TableColumn) string {
+	if c.Kind == db.KindVector {
+		return "FROM_VECTOR(" + d.Quote(c.Name) + " RETURNING CLOB)"
+	}
+	return ""
+}
+
 // KindOf maps go-ora type names.
 func KindOf(t string) db.Kind {
 	switch strings.ToUpper(t) {
@@ -145,6 +156,8 @@ func KindOf(t string) db.Kind {
 		return db.KindInterval
 	case "BOOLEAN":
 		return db.KindBool
+	case "VECTOR":
+		return db.KindVector
 	}
 	return db.KindOther
 }
@@ -171,6 +184,8 @@ func kindOfDef(t string, prec, scale int64, hasPrec bool) db.Kind {
 		return db.KindBytes
 	case t == "JSON":
 		return db.KindJSON
+	case t == "VECTOR":
+		return db.KindVector
 	case t == "BOOLEAN":
 		return db.KindBool
 	case strings.Contains(t, "CHAR") || strings.Contains(t, "CLOB") || t == "LONG" || t == "ROWID":

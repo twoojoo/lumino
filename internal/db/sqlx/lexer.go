@@ -71,6 +71,23 @@ type Options struct {
 	// BlockSemicolon: keep/add the ";" after END of block statements
 	// (Oracle PL/SQL requires it).
 	BlockSemicolon bool
+	// QQuotes: Oracle alternative quoting q'[…]', nq'{…}', q'!…!'.
+	QQuotes bool
+}
+
+// qQuoteClose returns the closing sequence of a q'X string.
+func qQuoteClose(open byte) string {
+	switch open {
+	case '[':
+		return "]'"
+	case '{':
+		return "}'"
+	case '(':
+		return ")'"
+	case '<':
+		return ">'"
+	}
+	return string(open) + "'"
 }
 
 // mode of the carry-over state.
@@ -234,6 +251,20 @@ func lex(s string, st State, o *Options, out []Token) ([]Token, State) {
 		case isIdentStart(c):
 			for i < n && isIdent(s[i]) {
 				i++
+			}
+			// Oracle q'[…]' (the end is carried over lines like a dollar quote)
+			if w := strings.ToLower(s[start:i]); o.QQuotes && (w == "q" || w == "nq") && i+1 < n && s[i] == '\'' &&
+				!isSpace(s[i+1]) && s[i+1] != '\'' {
+				end := qQuoteClose(s[i+1])
+				if j := strings.Index(s[i+2:], end); j >= 0 {
+					i += 2 + j + len(end)
+					emit(TString, start, i)
+				} else {
+					emit(TString, start, n)
+					i = n
+					st.m, st.tag = mDollar, end
+				}
+				continue
 			}
 			// prefixed strings: E'..', N'..', X'..', B'..', U&'..'
 			if i < n && s[i] == '\'' && i-start <= 2 {

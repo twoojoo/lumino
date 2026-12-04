@@ -128,6 +128,11 @@ func typeSQL(r sqlbase.Rec) string {
 		return fmt.Sprintf("RAW(%d)", r.Int("data_length"))
 	case "FLOAT":
 		return fmt.Sprintf("FLOAT(%s)", r["data_precision"])
+	case "VECTOR":
+		// VECTOR(3,FLOAT32,DENSE) / VECTOR(*,*,DENSE): DENSE is the default
+		if vi := r["vector_info"]; vi != "" {
+			return strings.Replace(strings.ReplaceAll(vi, ",", ", "), ", DENSE)", ")", 1)
+		}
 	}
 	return t
 }
@@ -178,6 +183,20 @@ FROM all_triggers WHERE table_owner = :1 AND table_name = :2 ORDER BY trigger_na
 	cols, cons, consCols, refCols, idx, trg, cmt, est := res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7]
 	if len(cols) == 0 {
 		return nil, fmt.Errorf("%s not found", ref)
+	}
+	// VECTOR(dimensions, format, storage) is in VECTOR_INFO (23ai only)
+	for _, r := range cols {
+		if r["data_type"] == "VECTOR" {
+			vi, _ := sqlbase.Recs(ctx, c.db, "SELECT column_name, vector_info FROM all_tab_cols WHERE owner = :1 AND table_name = :2 AND data_type = 'VECTOR'", ref.Schema, ref.Name)
+			for _, v := range vi {
+				for _, r := range cols {
+					if r["column_name"] == v["column_name"] && v["vector_info"] != "" {
+						r["data_type"], r["vector_info"] = "VECTOR", v["vector_info"]
+					}
+				}
+			}
+			break
+		}
 	}
 	for _, r := range cols {
 		def := strings.TrimSpace(r["data_default"])

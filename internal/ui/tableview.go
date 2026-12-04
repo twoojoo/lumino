@@ -134,7 +134,7 @@ func vectorKinds(cols []db.Column, info *db.TableInfo) {
 		return
 	}
 	for i, c := range cols {
-		if tc, ok := info.Column(c.Name); ok && tc.Kind == db.KindVector && c.Kind == db.KindBytes {
+		if tc, ok := info.Column(c.Name); ok && tc.Kind == db.KindVector && (c.Kind == db.KindBytes || c.Kind == db.KindText) {
 			cols[i].Kind = db.KindVector
 		}
 	}
@@ -597,6 +597,9 @@ func (t *TableTab) reload() {
 	}
 	t.withSession(func(s db.Session) {
 		bq.Sort = t.order
+		if t.info != nil {
+			bq.Columns = t.info.Columns
+		}
 		q, err := t.cs().language().Browse(t.ref, bq)
 		if err != nil {
 			t.running, t.loadErr = false, err

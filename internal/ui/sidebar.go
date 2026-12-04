@@ -807,7 +807,7 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		sep()
 		add(icDelete, "Delete connection", "", true, func() { a.deleteConn(r.connID) })
 	case nCatalog, nSchema:
-		add(icConsole, "New console here", "", false, func() { a.newConsole(r.connID, r.ref.Schema, "") })
+		add(icConsole, "New console here", "", false, func() { a.newConsoleIn(r.connID, r.ref.Catalog, r.ref.Schema, "") })
 		if cs.docTools() != nil && r.kind == nSchema {
 			dbRef := db.ObjectRef{Schema: r.ref.Schema}
 			add(icPerson, "Users and roles…", "", false, func() { a.openUsers(r.connID, dbRef.Schema) })

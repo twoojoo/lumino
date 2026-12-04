@@ -182,6 +182,13 @@ func (d *BaseDialect) SelectAll(ref ObjectRef, where, orderBy string) string {
 	return b.String()
 }
 
+// ColumnReader is implemented by dialects whose driver can't read some
+// column types directly (Oracle VECTOR with go-ora): ReadExpr returns the
+// expression selecting c, or "" to select it as is.
+type ColumnReader interface {
+	ReadExpr(c TableColumn) string
+}
+
 // QuoteString renders a string literal.
 func (d *BaseDialect) QuoteString(s string) string {
 	s = strings.ReplaceAll(s, "'", "''")

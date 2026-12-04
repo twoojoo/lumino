@@ -178,6 +178,12 @@ type Session interface {
 	Close() error
 }
 
+// CatalogSession is implemented by sessions that can switch catalog as
+// well as schema (Trino: USE catalog.schema).
+type CatalogSession interface {
+	SetCurrentCatalog(ctx context.Context, catalog, schema string) error
+}
+
 // Result is a cursor over the result sets of a statement.
 type Result interface {
 	// Columns of the current result set; nil for statements without rows.

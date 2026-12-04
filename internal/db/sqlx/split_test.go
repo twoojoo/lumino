@@ -301,3 +301,13 @@ func TestSplitReviewCases(t *testing.T) {
 		t.Errorf("multi-line E string: %+v", got)
 	}
 }
+
+// Oracle q'…' strings may hold quotes, semicolons and lines.
+func TestSplitOracleQQuotes(t *testing.T) {
+	o := &Options{QQuotes: true, SlashLine: true}
+	s := "SELECT q'[it's; here]' FROM dual;\nSELECT nq'{a\n;b}', Q'!x'!' FROM dual;\nSELECT 1 FROM dual"
+	got := texts(Split(s, o))
+	if len(got) != 3 || got[0] != "SELECT q'[it's; here]' FROM dual" || !strings.HasSuffix(got[1], "Q'!x'!' FROM dual") {
+		t.Fatalf("got %q", got)
+	}
+}

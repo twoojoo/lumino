@@ -107,3 +107,27 @@ func TestTrinoRegressIPv6Host(t *testing.T) {
 		t.Fatalf("IPv6 address not bracketed: %v", err)
 	}
 }
+
+// A console opened on another catalog runs its statements there ("new
+// console here" on a schema of a second catalog).
+func TestTrinoRegressConsoleCatalog(t *testing.T) {
+	s := trRegressSession(t)
+	ctx := context.Background()
+	cs, ok := s.(db.CatalogSession)
+	if !ok {
+		t.Fatal("Trino sessions switch catalog")
+	}
+	if err := cs.SetCurrentCatalog(ctx, "system", "runtime"); err != nil {
+		t.Fatal(err)
+	}
+	_, rows, err := dbtest.Query(ctx, s, "SELECT count(*) FROM nodes")
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("unqualified table of system.runtime: %v %v", rows, err)
+	}
+	if err := s.SetCurrentSchema(ctx, "jdbc"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := dbtest.Query(ctx, s, "SELECT count(*) FROM tables"); err != nil {
+		t.Fatalf("schema switch within the catalog: %v", err)
+	}
+}

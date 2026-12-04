@@ -26,13 +26,14 @@ type SavedQuery struct {
 
 // TabState is an open tab restored at startup.
 type TabState struct {
-	Kind   string       `json:"kind"` // console | table
-	ConnID string       `json:"connID"`
-	Title  string       `json:"title,omitempty"`
-	Text   string       `json:"text,omitempty"` // console SQL
-	Schema string       `json:"schema,omitempty"`
-	Ref    db.ObjectRef `json:"ref,omitempty"` // table tab
-	Manual bool         `json:"manual,omitempty"`
+	Kind    string       `json:"kind"` // console | table
+	ConnID  string       `json:"connID"`
+	Title   string       `json:"title,omitempty"`
+	Text    string       `json:"text,omitempty"` // console SQL
+	Schema  string       `json:"schema,omitempty"`
+	Catalog string       `json:"catalog,omitempty"` // console catalog (Trino)
+	Ref     db.ObjectRef `json:"ref,omitempty"`     // table tab
+	Manual  bool         `json:"manual,omitempty"`
 }
 
 // Prefs is the persisted state.

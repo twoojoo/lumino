@@ -85,7 +85,21 @@ func (l *SQLLanguage) Browse(ref ObjectRef, q BrowseQuery) (string, error) {
 		}
 		order[i] = l.D.Quote(k.Field) + dir
 	}
-	return l.D.SelectAll(ref, q.Filter, strings.Join(order, ", ")), nil
+	sel := l.D.SelectAll(ref, q.Filter, strings.Join(order, ", "))
+	if cr, ok := l.D.(ColumnReader); ok && strings.HasPrefix(sel, "SELECT * ") {
+		list, changed := make([]string, len(q.Columns)), false
+		for i, c := range q.Columns {
+			if e := cr.ReadExpr(c); e != "" {
+				list[i], changed = e+" AS "+l.D.Quote(c.Name), true
+			} else {
+				list[i] = l.D.Quote(c.Name)
+			}
+		}
+		if changed {
+			sel = "SELECT " + strings.Join(list, ", ") + sel[len("SELECT *"):]
+		}
+	}
+	return sel, nil
 }
 
 func (l *SQLLanguage) Count(ref ObjectRef, filter string) (string, error) {
