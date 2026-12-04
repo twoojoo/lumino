@@ -47,7 +47,9 @@ CREATE TABLE lumino_test.all_types (
     c_tstz datetimeoffset(6) NULL,
     c_bytes varbinary(20) NULL,
     c_uuid uniqueidentifier NULL,
-    c_money money NULL
+    c_money money NULL,
+    c_json json NULL,
+    c_vector vector(3) NULL
 );
 INSERT INTO lumino_test.all_types (id) VALUES (1);
 
@@ -57,11 +59,14 @@ CREATE TABLE lumino_test.ddl_rt (
     price decimal(8,2) NULL CONSTRAINT ddl_rt_price_ck CHECK (price >= 0),
     doubled AS (price * 2),
     customer_id int NULL,
+    attrs json NULL,
+    embedding vector(3) NULL,
     CONSTRAINT ddl_rt_pk PRIMARY KEY CLUSTERED (id),
     CONSTRAINT ddl_rt_code_uq UNIQUE (code),
     CONSTRAINT ddl_rt_fk FOREIGN KEY (customer_id) REFERENCES lumino_test.customers (id) ON UPDATE CASCADE ON DELETE SET NULL
 );
 CREATE INDEX ddl_rt_price_idx ON lumino_test.ddl_rt (price) WHERE price > 10;
+CREATE JSON INDEX ddl_rt_attrs_idx ON lumino_test.ddl_rt (attrs) FOR ('$.a', '$.b.c');
 
 CREATE TABLE lumino_test.digits (d int PRIMARY KEY);
 INSERT INTO lumino_test.digits VALUES (0),(1),(2),(3),(4),(5),(6),(7),(8),(9);

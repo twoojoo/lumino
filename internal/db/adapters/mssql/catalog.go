@@ -97,6 +97,11 @@ func typeSQL(r sqlbase.Rec) string {
 		if p := r.Int("precision"); p != 53 {
 			return fmt.Sprintf("float(%d)", p)
 		}
+	case "vector":
+		// an 8-byte header and float32 elements (float16 is a preview)
+		if ml > 8 {
+			return fmt.Sprintf("vector(%d)", (ml-8)/4)
+		}
 	}
 	return t
 }
@@ -475,6 +480,12 @@ ORDER BY CASE WHEN xi.using_xml_index_id IS NOT NULL THEN 1 ELSE 0 END, i.name`,
 				s += " WITH (" + strings.Join(with, ", ") + ")"
 			}
 		}
+		if r["type"] == "9" { // JSON (SQL Server 2025)
+			s, err = c.jsonIndexDDL(ctx, id, name, tbl, cols(name))
+			if err != nil {
+				return nil, err
+			}
+		}
 		if s == "" {
 			out = append(out, fmt.Sprintf("-- %s index %s not scripted", strings.ToLower(r["type_desc"]), q(name)))
 			continue
@@ -501,4 +512,39 @@ WHERE o.schema_id = SCHEMA_ID(@p1) AND o.type IN ('U','V') ORDER BY o.name, c.co
 		return nil, mapError(err)
 	}
 	return sqlbase.GroupCompletion(recs, "t", "c"), nil
+}
+
+// jsonIndexDDL scripts a JSON index with its paths.
+func (c *catalog) jsonIndexDDL(ctx context.Context, id, name, tbl, col string) (string, error) {
+	recs, err := sqlbase.Recs(ctx, c.db, `
+SELECT COALESCE(p.path, '') AS path, ji.optimize_for_array_search AS arr,
+       (SELECT TOP 1 c.name FROM sys.index_columns ic JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+        WHERE ic.object_id = ji.object_id AND ic.index_id = ji.index_id) AS col
+FROM sys.json_indexes ji
+LEFT JOIN sys.json_index_paths p ON p.object_id = ji.object_id AND p.index_id = ji.index_id
+WHERE ji.object_id = @p1 AND ji.name = @p2
+ORDER BY p.path`, id, name)
+	if err != nil {
+		return "", mapError(err)
+	}
+	if len(recs) == 0 {
+		return "", nil
+	}
+	if col == "" {
+		col = c.d.Quote(recs[0]["col"])
+	}
+	var paths []string
+	for _, r := range recs {
+		if r["path"] != "" {
+			paths = append(paths, c.d.QuoteString(r["path"]))
+		}
+	}
+	s := fmt.Sprintf("CREATE JSON INDEX %s ON %s (%s)", c.d.Quote(name), tbl, col)
+	if len(paths) > 0 {
+		s += " FOR (" + strings.Join(paths, ", ") + ")"
+	}
+	if recs[0].Bool("arr") {
+		s += " WITH (OPTIMIZE_FOR_ARRAY_SEARCH = ON)"
+	}
+	return s, nil
 }

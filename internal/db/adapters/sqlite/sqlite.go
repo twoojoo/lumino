@@ -11,10 +11,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	sqlite "modernc.org/sqlite"
+	_ "modernc.org/sqlite/vec" // sqlite-vec: vec0 tables and vec_* functions
 
 	"github.com/twoojoo/lumino/internal/db"
 	"github.com/twoojoo/lumino/internal/db/sqlbase"
@@ -52,6 +54,10 @@ var functions = append(db.CommonFunctions, strings.Fields(`
 changes char date datetime glob hex ifnull iif instr julianday last_insert_rowid like likelihood printf quote
 random randomblob sqlite_version strftime substr time total total_changes typeof unicode unixepoch zeroblob
 group_concat json json_array json_extract json_object json_group_array json_group_object json_each json_tree
+jsonb jsonb_array jsonb_extract jsonb_object jsonb_insert jsonb_replace jsonb_set jsonb_remove jsonb_patch
+jsonb_group_array jsonb_group_object jsonb_each jsonb_tree json_array_insert json_pretty unistr timediff
+vec_version vec_distance_l2 vec_distance_cosine vec_distance_hamming vec_length vec_f32 vec_int8 vec_bit
+vec_to_json vec_add vec_sub vec_normalize vec_slice vec_quantize_binary vec_each
 `)...)
 
 var lexOptions = sqlx.Options{
@@ -393,17 +399,40 @@ func (c *catalog) Objects(ctx context.Context, schema db.ObjectRef, types ...db.
 	if err != nil {
 		return nil, mapError(err)
 	}
+	// sqlite-vec doesn't declare every vec0 storage table as a shadow table
+	vec0 := map[string]bool{}
+	if vt, err := sqlbase.Recs(ctx, c.db, "SELECT name FROM "+c.master(schema.Schema)+
+		" WHERE type = 'table' AND sql LIKE 'CREATE VIRTUAL TABLE%USING vec0%'"); err == nil {
+		for _, r := range vt {
+			vec0[r["name"]] = true
+		}
+	}
 	var out []db.Object
 	for _, r := range recs {
 		t := db.ObjTable
 		if r["type"] == "view" {
 			t = db.ObjView
 		}
+		if vec0Storage(r["name"], vec0) {
+			continue
+		}
 		if sqlbase.Wants(types, t) {
 			out = append(out, db.Object{Ref: db.ObjectRef{Schema: schemaOr(schema.Schema), Name: r["name"], Type: t}})
 		}
 	}
 	return out, nil
+}
+
+var vec0Suffix = regexp.MustCompile(`^_(chunks|rowids|info|auxiliary|vector_chunks\d+|metadatachunks\d+|metadatatext\d+)$`)
+
+// vec0Storage reports whether name is a storage table of a vec0 table.
+func vec0Storage(name string, vec0 map[string]bool) bool {
+	for vt := range vec0 {
+		if rest, ok := strings.CutPrefix(name, vt); ok && vec0Suffix.MatchString(rest) {
+			return true
+		}
+	}
+	return false
 }
 
 func (c *catalog) pragma(ctx context.Context, name, schema, arg string) ([]sqlbase.Rec, error) {
