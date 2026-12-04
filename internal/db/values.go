@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -61,6 +62,11 @@ func FormatValue(v any, k Kind) string {
 	case string:
 		return x
 	case []byte:
+		if k == KindVector {
+			if v, ok := VectorFromFloat32LE(x); ok {
+				return v
+			}
+		}
 		if k == KindBytes || !utf8.Valid(x) {
 			return "0x" + hex.EncodeToString(x)
 		}
@@ -275,6 +281,8 @@ func ParseValue(s string, k Kind) (any, error) {
 			return nil, fmt.Errorf("invalid JSON")
 		}
 		return t, nil
+	case KindVector:
+		return ParseVector(t)
 	case KindObjectID:
 		if len(t) != 24 {
 			return nil, fmt.Errorf("%q is not an ObjectId (24 hex digits)", s)
@@ -391,4 +399,50 @@ func Normalize(v any) any {
 		return rv.Bool()
 	}
 	return fmt.Sprint(v)
+}
+
+// ParseVector validates the text of a vector ([1, 2.5, -3e-2], or the
+// numbers without brackets) and returns it in canonical form, safe to
+// quote into a statement.
+func ParseVector(s string) (string, error) {
+	t := strings.TrimSpace(s)
+	if !strings.HasPrefix(t, "[") {
+		t = "[" + t + "]"
+	}
+	var xs []float64
+	if err := json.Unmarshal([]byte(t), &xs); err != nil {
+		return "", fmt.Errorf("%q is not a vector of numbers ([1, 2.5, …])", s)
+	}
+	return FormatVector(xs), nil
+}
+
+// FormatVector renders vector elements as [a,b,…].
+func FormatVector[T float32 | float64](xs []T) string {
+	var b strings.Builder
+	b.WriteByte('[')
+	for i, x := range xs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		bits := 64
+		if _, ok := any(x).(float32); ok {
+			bits = 32
+		}
+		b.WriteString(strconv.FormatFloat(float64(x), 'g', -1, bits))
+	}
+	b.WriteByte(']')
+	return b.String()
+}
+
+// VectorFromFloat32LE decodes a vector stored as little-endian float32
+// values (MySQL, MariaDB, SQL Server's binary format after its header).
+func VectorFromFloat32LE(b []byte) (string, bool) {
+	if len(b)%4 != 0 {
+		return "", false
+	}
+	xs := make([]float32, len(b)/4)
+	for i := range xs {
+		xs[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[4*i:]))
+	}
+	return FormatVector(xs), true
 }

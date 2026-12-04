@@ -44,7 +44,8 @@ CREATE TABLE lumino_test.all_types (
     c_json json,
     c_uuid char(36),
     c_enum enum('a', 'b', 'c'),
-    c_ubig bigint unsigned
+    c_ubig bigint unsigned,
+    c_vector vector(3)
 );
 INSERT INTO lumino_test.all_types (id) VALUES (1);
 
