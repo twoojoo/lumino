@@ -182,7 +182,12 @@ WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped`, oid)
 			}
 			switch ik := identKind[col.Name]; {
 			case col.Generated != "":
-				s += " GENERATED ALWAYS AS (" + col.Generated + ") STORED"
+				s += " GENERATED ALWAYS AS (" + col.Generated + ")"
+				if col.Virtual {
+					s += " VIRTUAL"
+				} else {
+					s += " STORED"
+				}
 			case ik == "a" || ik == "d":
 				kw := "BY DEFAULT"
 				if ik == "a" {

@@ -74,3 +74,16 @@ CREATE MATERIALIZED VIEW lumino_test.order_stats AS SELECT status, count(*) AS n
 
 CREATE SEQUENCE lumino_test.invoice_seq START 1000 INCREMENT 5;
 
+
+CREATE FUNCTION lumino_test.add_tax(amount DECIMAL, rate DECIMAL DEFAULT 0.22) RETURNS DECIMAL
+LANGUAGE SQL IMMUTABLE AS $$ SELECT round(amount * (1 + rate), 2) $$;
+
+CREATE PROCEDURE lumino_test.reset_notes() LANGUAGE SQL AS $$ UPDATE lumino_test.orders SET note = NULL $$;
+
+CREATE FUNCTION lumino_test.touch_order() RETURNS TRIGGER LANGUAGE PLpgSQL AS $$
+BEGIN
+    NEW.note := coalesce(NEW.note, 'touched');
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER orders_touch BEFORE INSERT ON lumino_test.orders FOR EACH ROW EXECUTE FUNCTION lumino_test.touch_order();

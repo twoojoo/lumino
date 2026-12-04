@@ -1215,6 +1215,9 @@ func (t *TableTab) fillStructure() {
 		def := c.Default
 		if c.Generated != "" {
 			def = "generated: " + c.Generated
+			if c.Virtual {
+				def += " (virtual)"
+			}
 		}
 		if c.AutoIncr && def == "" {
 			def = "auto increment"

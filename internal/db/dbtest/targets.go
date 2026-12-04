@@ -136,7 +136,7 @@ func Targets() map[string]Target {
 		BigRows:       100000,
 		Sleep:         "SELECT pg_sleep(30)",
 		Samples:       map[string]string{"c_arr": "{1,2,3}", "c_interval": "1 day 02:03:04"},
-		Expect:        []db.ObjectType{db.ObjMatView, db.ObjSequence},
+		Expect:        []db.ObjectType{db.ObjMatView, db.ObjSequence, db.ObjFunction, db.ObjProcedure},
 		NoErrPosition: true,
 	}
 	t["trino"] = Target{

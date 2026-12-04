@@ -61,11 +61,11 @@ SELECT id, email FROM customers WHERE updated_at > now() - interval '1 day';`,
 			"Edit rows of tables with a primary key; every change is reviewed as SQL before saving.",
 		},
 		Notes: []string{
-			"Functions, procedures and triggers are not listed in the navigator for CockroachDB.",
+			"Triggers are shown from CockroachDB 26.2, which added pg_get_triggerdef.",
 		},
 		ExampleTitle: "Explore a cluster",
 		Example: `SHOW DATABASES;
-SELECT * FROM crdb_internal.ranges LIMIT 20;
+SHOW RANGES FROM TABLE orders;
 EXPLAIN ANALYZE SELECT count(*) FROM orders WHERE created_at > now() - INTERVAL '7 days';`,
 	},
 	{

@@ -194,6 +194,7 @@ type TableColumn struct {
 	HasDefault   bool
 	AutoIncr     bool // identity / serial / auto_increment
 	Generated    string
+	Virtual      bool // generated column computed when read (not stored)
 	Comment      string
 	PrimaryKeyNo int // 1-based position in the primary key, 0 = not part of it
 }

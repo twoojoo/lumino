@@ -6,7 +6,7 @@ name: lumino-dev
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: lumino
       POSTGRES_PASSWORD: lumino
@@ -25,7 +25,7 @@ services:
       retries: 60
 
   cockroach:
-    image: cockroachdb/cockroach:latest-v25.3
+    image: cockroachdb/cockroach:latest-v26.4
     # in-memory store: disposable, and no "insufficient capacity" refusals
     # on nearly full disks (CI runners)
     command: start-single-node --insecure --store=type=mem,size=1GiB --cache=256MiB --max-sql-memory=256MiB

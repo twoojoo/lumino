@@ -313,7 +313,7 @@ func classifyFirst(words []string, ws []cword, stmt string) StmtKind {
 			return StmtDestructive
 		}
 		return StmtDDL
-	case "CREATE", "RENAME", "COMMENT", "GRANT", "REVOKE", "DENY", "REFRESH", "ANALYZE", "ANALYSE", "VACUUM", "REINDEX", "CLUSTER", "OPTIMIZE":
+	case "CREATE", "RENAME", "COMMENT", "GRANT", "REVOKE", "DENY", "REFRESH", "ANALYZE", "ANALYSE", "VACUUM", "REINDEX", "CLUSTER", "REPACK", "OPTIMIZE":
 		return StmtDDL
 	}
 	return StmtWrite

@@ -52,6 +52,7 @@ CREATE TABLE lumino_test.ddl_rt (
     code varchar(10) NOT NULL DEFAULT 'x',
     price numeric(8,2) CHECK (price >= 0),
     doubled numeric GENERATED ALWAYS AS (price * 2) STORED,
+    tripled numeric GENERATED ALWAYS AS (price * 3) VIRTUAL,
     customer_id integer REFERENCES lumino_test.customers (id) ON UPDATE CASCADE ON DELETE SET NULL,
     PRIMARY KEY (id),
     CONSTRAINT ddl_rt_code_uq UNIQUE (code)

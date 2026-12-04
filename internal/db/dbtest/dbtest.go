@@ -590,7 +590,7 @@ func colNames(t *db.TableInfo) []string {
 func describe(t *db.TableInfo) string {
 	var b strings.Builder
 	for _, c := range t.Columns {
-		fmt.Fprintf(&b, "col %s %s null=%v def=%q gen=%q auto=%v\n", c.Name, c.Type, c.Nullable, c.Default, c.Generated, c.AutoIncr)
+		fmt.Fprintf(&b, "col %s %s null=%v def=%q gen=%q virtual=%v auto=%v\n", c.Name, c.Type, c.Nullable, c.Default, c.Generated, c.Virtual, c.AutoIncr)
 	}
 	fmt.Fprintf(&b, "pk %v\n", t.PrimaryKey)
 	ix := make([]string, 0, len(t.Indexes))
