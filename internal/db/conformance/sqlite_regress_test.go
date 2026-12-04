@@ -205,3 +205,38 @@ func TestSQLiteRegressEmptyBlob(t *testing.T) {
 		t.Fatalf("NULL BLOB read as %#v", rows[1][0])
 	}
 }
+
+// sqlite-vec is bundled: databases with vec0 tables open and query, and
+// the vec0 shadow tables stay hidden in the navigator.
+func TestSQLiteRegressVec(t *testing.T) {
+	conn, err := sqliteOpen(t, filepath.Join(t.TempDir(), "vec.sqlite"), map[string]string{"create": "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	s, err := conn.Session(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	sqliteExec(t, s, "CREATE VIRTUAL TABLE items USING vec0(embedding float[3])")
+	sqliteExec(t, s, "INSERT INTO items (rowid, embedding) VALUES (1, '[1, 0, 0]'), (2, '[0, 1, 0]')")
+	_, rows, err := dbtest.Query(ctx, s, "SELECT rowid FROM items WHERE embedding MATCH '[0.9, 0.1, 0]' AND k = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0][0] != int64(1) {
+		t.Fatalf("knn query: %v", rows)
+	}
+	objs, err := conn.Catalog().Objects(ctx, db.ObjectRef{Schema: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, o := range objs {
+		names = append(names, o.Ref.Name)
+	}
+	if strings.Join(names, ",") != "items" {
+		t.Errorf("navigator lists %v", names)
+	}
+}

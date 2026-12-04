@@ -40,7 +40,8 @@ CREATE TABLE lumino_test.all_types (
     c_uuid uuid,
     c_list list<int>,
     c_inet inet,
-    c_varint varint
+    c_varint varint,
+    c_vector vector<float, 3>
 );
 INSERT INTO lumino_test.all_types (id) VALUES (1);
 

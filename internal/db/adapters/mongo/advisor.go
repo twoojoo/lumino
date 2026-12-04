@@ -64,6 +64,9 @@ func optionsKey(spec bson.D) string {
 	var b strings.Builder
 	for _, k := range indexOptions {
 		if v, ok := field(spec, k); ok && k != "hidden" {
+			if k == "collation" && simpleCollation(v) {
+				continue // the default: some servers list it explicitly (SERVER-89953)
+			}
 			b.WriteString(k + "=" + shellLit(v) + ";")
 		}
 	}
@@ -299,4 +302,15 @@ func (c *conn) SlowQueries(ctx context.Context, dbName string, limit int) ([]db.
 		out = append(out, q)
 	}
 	return out, mapError(cur.Err())
+}
+
+// simpleCollation reports whether a collation is the default binary one
+// ({locale: "simple"}).
+func simpleCollation(v any) bool {
+	d, ok := v.(bson.D)
+	if !ok {
+		return false
+	}
+	loc, _ := field(d, "locale")
+	return len(d) == 1 && loc == "simple"
 }

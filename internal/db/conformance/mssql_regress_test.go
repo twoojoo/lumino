@@ -192,3 +192,37 @@ func TestMSSQLRegressBatchResults(t *testing.T) {
 		res.Close()
 	}
 }
+
+// SQL Server 2025 json and vector columns: non-ASCII JSON text survives
+// (the driver gets json as text without the JSON TDS feature), vectors
+// read as [a,b,…] and are written from that text.
+func TestMSSQLRegressJSONVector(t *testing.T) {
+	conn, s := msrOpen(t, "")
+	ctx := context.Background()
+	if v := conn.ServerVersion(); !strings.Contains(v, "SQL Server 17.") {
+		t.Skip("json/vector need SQL Server 2025: " + v)
+	}
+	msrSchema(t, s, "jv")
+	pgrExec(t, s, "CREATE TABLE lumino_regress.jv (id int PRIMARY KEY, j json, v vector(3))")
+	pgrExec(t, s, `INSERT INTO lumino_regress.jv VALUES (1, N'{"a":"héllo ✓ 日本"}', '[1, 0.5, -2.25]')`)
+	_, rows, err := dbtest.Query(ctx, s, "SELECT j, v FROM lumino_regress.jv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j := db.FormatValue(rows[0][0], db.KindJSON); !strings.Contains(j, "héllo ✓ 日本") {
+		t.Errorf("json read as %q", j)
+	}
+	if v, err := db.ParseVector(db.FormatValue(rows[0][1], db.KindVector)); err != nil || v != "[1,0.5,-2.25]" {
+		t.Errorf("vector read as %#v (%v)", rows[0][1], err)
+	}
+	info, err := conn.Catalog().Table(ctx, db.ObjectRef{Schema: "lumino_regress", Name: "jv", Type: db.ObjTable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := info.Column("v"); c.Kind != db.KindVector || c.Type != "vector(3)" {
+		t.Errorf("vector column %+v", c)
+	}
+	if c, _ := info.Column("j"); c.Kind != db.KindJSON {
+		t.Errorf("json column %+v", c)
+	}
+}

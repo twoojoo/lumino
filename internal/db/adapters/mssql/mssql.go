@@ -58,12 +58,16 @@ getdate getutcdate sysdatetime sysutcdatetime sysdatetimeoffset dateadd datediff
 format isnull iif choose len charindex patindex stuff string_agg string_split concat_ws newid newsequentialid
 scope_identity object_id object_name db_name schema_name suser_sname try_cast try_convert json_value json_query
 openjson isjson row_number count_big checksum hashbytes
+json_object json_array json_objectagg json_arrayagg json_contains json_modify regexp_like regexp_replace
+regexp_substr regexp_instr regexp_count regexp_matches regexp_split_to_table base64_encode base64_decode unistr
+product edit_distance edit_distance_similarity jaro_winkler_distance jaro_winkler_similarity vector_distance
+vector_norm vector_normalize vectorproperty current_date
 `)...)
 
 var types = strings.Fields(`
 bigint int smallint tinyint bit decimal numeric money smallmoney float real date time datetime datetime2
 datetimeoffset smalldatetime char varchar nchar nvarchar text ntext binary varbinary image uniqueidentifier xml
-sql_variant hierarchyid geography geometry rowversion
+sql_variant hierarchyid geography geometry rowversion json vector
 `)
 
 var lexOptions = sqlx.Options{
@@ -200,6 +204,10 @@ func KindOf(t string) db.Kind {
 		return db.KindBytes
 	case "UNIQUEIDENTIFIER":
 		return db.KindUUID
+	case "JSON":
+		return db.KindJSON
+	case "VECTOR":
+		return db.KindVector
 	}
 	return db.KindOther
 }

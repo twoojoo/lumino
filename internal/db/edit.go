@@ -50,6 +50,12 @@ type ChangeBuilder interface {
 	BuildChange(ref ObjectRef, ch Change, literal bool) (string, []any)
 }
 
+// ValueWrapper is implemented by dialects that convert some edited values
+// on the server (e.g. text to a vector).
+type ValueWrapper interface {
+	WrapValue(k Kind, expr string) string
+}
+
 // BuildChange renders a change as a statement with bind parameters, or,
 // with literal, as a self-contained statement for previews.
 func BuildChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, []any) {
@@ -62,18 +68,22 @@ func BuildChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, []a
 // StandardChange renders INSERT/UPDATE/DELETE in standard SQL.
 func StandardChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, []any) {
 	var args []any
+	wrap := func(k Kind, expr string) string { return expr }
+	if w, ok := d.(ValueWrapper); ok {
+		wrap = w.WrapValue
+	}
 	val := func(cv ColValue) string {
 		if r, ok := cv.Value.(Raw); ok {
 			return string(r)
 		}
-		if literal {
-			return d.Literal(cv.Value, cv.Kind)
-		}
 		if cv.Value == nil {
 			return "NULL"
 		}
+		if literal {
+			return wrap(cv.Kind, d.Literal(cv.Value, cv.Kind))
+		}
 		args = append(args, cv.Value)
-		return d.Placeholder(len(args))
+		return wrap(cv.Kind, d.Placeholder(len(args)))
 	}
 	var b strings.Builder
 	table := d.Qualified(ref)

@@ -31,6 +31,7 @@ var defaultSamples = map[string]string{
 	"c_bytes":   "0x00ff10",
 	"c_json":    `{"a": [1, 2], "b": "x"}`,
 	"c_uuid":    "8f3e1c2a-4b5d-4e6f-8a9b-0c1d2e3f4a5b",
+	"c_vector":  "[1, 0.5, -2.25]",
 }
 
 func readRow(t *testing.T, ctx context.Context, s db.Session, d db.Dialect, tg *Target, table, where string) ([]db.Column, db.Row) {
@@ -282,6 +283,13 @@ func sameValue(k db.Kind, sample string, got any, readKind db.Kind) bool {
 		return reflect.DeepEqual(a, b)
 	case db.KindArray:
 		return strings.ReplaceAll(txt, " ", "") == strings.ReplaceAll(sample, " ", "")
+	case db.KindVector:
+		if b, ok := got.([]byte); ok { // MariaDB: reported as VARBINARY
+			txt, _ = db.VectorFromFloat32LE(b)
+		}
+		a, err1 := db.ParseVector(sample)
+		b, err2 := db.ParseVector(txt)
+		return err1 == nil && err2 == nil && a == b
 	case db.KindUUID:
 		return strings.EqualFold(strings.ReplaceAll(txt, "-", ""), strings.ReplaceAll(sample, "-", ""))
 	case db.KindDate, db.KindTime, db.KindTimestamp, db.KindTimestampTZ:

@@ -127,12 +127,30 @@ func (t *tableData) revert() {
 	t.edits, t.deleted, t.inserted, t.insSet = map[int]map[int]cellEdit{}, map[int]bool{}, nil, nil
 }
 
+// vectorKinds marks the vector columns of a table that the driver reports as
+// binary (MariaDB): their values are then shown as [a,b,…].
+func vectorKinds(cols []db.Column, info *db.TableInfo) {
+	if info == nil {
+		return
+	}
+	for i, c := range cols {
+		if tc, ok := info.Column(c.Name); ok && tc.Kind == db.KindVector && (c.Kind == db.KindBytes || c.Kind == db.KindText) {
+			cols[i].Kind = db.KindVector
+		}
+	}
+}
+
 // changes builds the DML batch: deletes, updates, inserts.
 func (t *tableData) changes(info *db.TableInfo) ([]db.Change, error) {
-	cols := t.rs.cols
+	cols := append([]db.Column(nil), t.rs.cols...)
 	idx := map[string]int{}
 	for i, c := range cols {
 		idx[c.Name] = i
+		// the table's own kind when the driver reports less (edited values
+		// were parsed with it: see setCell)
+		if tc, ok := info.Column(c.Name); ok && tc.Kind != db.KindOther {
+			cols[i].Kind = tc.Kind
+		}
 	}
 	key := func(row db.Row) ([]db.ColValue, error) {
 		var out []db.ColValue
@@ -579,6 +597,9 @@ func (t *TableTab) reload() {
 	}
 	t.withSession(func(s db.Session) {
 		bq.Sort = t.order
+		if t.info != nil {
+			bq.Columns = t.info.Columns
+		}
 		q, err := t.cs().language().Browse(t.ref, bq)
 		if err != nil {
 			t.running, t.loadErr = false, err
@@ -592,6 +613,7 @@ func (t *TableTab) reload() {
 			res, err := s.Execute(context.Background(), q)
 			if err == nil {
 				rs.cols = res.Columns()
+				vectorKinds(rs.cols, t.info)
 				rs.rows, rs.more, err = res.Fetch(context.Background(), fetch)
 				rs.docs = docsOf(res, len(rs.rows))
 				rs.growColumns(res.Columns())
@@ -1215,6 +1237,9 @@ func (t *TableTab) fillStructure() {
 		def := c.Default
 		if c.Generated != "" {
 			def = "generated: " + c.Generated
+			if c.Virtual {
+				def += " (virtual)"
+			}
 		}
 		if c.AutoIncr && def == "" {
 			def = "auto increment"

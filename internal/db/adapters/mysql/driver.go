@@ -251,6 +251,8 @@ func hooks(f Flavor) sqlbase.Hooks {
 			switch w[0] {
 			case "CHECK", "ANALYZE", "OPTIMIZE", "REPAIR", "CHECKSUM", "HELP", "TRACE", "ADMIN":
 				return true
+			case "DISTRIBUTE": // TiDB DISTRIBUTE TABLE returns the job
+				return f == TiDB
 			case "XA":
 				return len(w) > 1 && w[1] == "RECOVER"
 			case "HANDLER": // HANDLER t READ …
@@ -334,6 +336,15 @@ func convert(col *db.Column, v any) any {
 		return b
 	case db.KindTime:
 		return s // TIME can exceed 24h: keep the server text
+	case db.KindVector:
+		// MySQL/MariaDB send little-endian float32s, TiDB the text
+		if len(b) > 0 && b[0] == '[' {
+			return s
+		}
+		if t, ok := db.VectorFromFloat32LE(b); ok {
+			return t
+		}
+		return b
 	}
 	return v
 }

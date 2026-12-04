@@ -33,6 +33,11 @@ var stageTemplates = [][2]string{
 	{"$graphLookup", `{from: "collection", startWith: "$field", connectFromField: "field", connectToField: "_id", as: "graph"}`},
 	{"$out", `"collection"`},
 	{"$merge", `{into: "collection"}`},
+	{"$search", `{index: "default", text: {query: "words", path: "field"}}`},
+	{"$searchMeta", `{index: "default", facet: {facets: {byField: {type: "string", path: "field"}}}}`},
+	{"$vectorSearch", `{index: "vector_index", path: "embedding", queryVector: [0.1, 0.2, 0.3], numCandidates: 100, limit: 10}`},
+	{"$rankFusion", `{input: {pipelines: {text: [{$search: {text: {query: "words", path: "field"}}}, {$limit: 20}], vector: [{$vectorSearch: {index: "vector_index", path: "embedding", queryVector: [0.1, 0.2, 0.3], numCandidates: 100, limit: 20}}]}}}`},
+	{"$scoreFusion", `{input: {pipelines: {a: [{$match: {}}], b: [{$match: {}}]}, normalization: "sigmoid"}}`},
 }
 
 func (*language) StageTemplates() [][2]string { return stageTemplates }
@@ -138,9 +143,9 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 			action = "error"
 		}
 		switch level {
-		case "off", "strict", "moderate":
+		case "off", "strict", "moderate", "constraint": // constraint: MongoDB 9.0+
 		default:
-			return "", fmt.Errorf("validation level %q: off, strict or moderate", level)
+			return "", fmt.Errorf("validation level %q: off, strict, moderate or constraint", level)
 		}
 		switch action {
 		case "error", "warn":

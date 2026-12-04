@@ -27,6 +27,7 @@ SQLEXCEPTION SQLSTATE SQLWARNING SQL_BIG_RESULT SQL_CALC_FOUND_ROWS SQL_SMALL_RE
 STRAIGHT_JOIN SYSTEM TABLE TERMINATED THEN TINYBLOB TINYINT TINYTEXT TO TRAILING TRIGGER TRUE UNDO UNION UNIQUE
 UNLOCK UNSIGNED UPDATE USAGE USE USING UTC_DATE UTC_TIME UTC_TIMESTAMP VALUES VARBINARY VARCHAR VARCHARACTER VARYING
 VIRTUAL WHEN WHERE WHILE WINDOW WITH WRITE XOR YEAR_MONTH ZEROFILL
+EXTERNAL LIBRARY QUALIFY TABLESAMPLE CONVERSION TO_DATE
 `)
 
 var keywords = db.Merge(reserved, db.CommonKeywords, db.WordSet(`
@@ -48,7 +49,7 @@ timestampdiff timestampadd week year month day hour minute second database user 
 var types = strings.Fields(`
 tinyint smallint mediumint int integer bigint decimal numeric float double real bit boolean bool date datetime
 timestamp time year char varchar binary varbinary tinyblob blob mediumblob longblob tinytext text mediumtext
-longtext enum set json geometry point linestring polygon unsigned
+longtext enum set json geometry point linestring polygon unsigned vector
 `)
 
 // lexOptions are MySQL's lexical rules (default sql_mode).
@@ -74,12 +75,22 @@ var lexOptions = sqlx.Options{
 	},
 }
 
+// vectorFromText is the function turning the text of a vector into a
+// VECTOR value, per flavor (TiDB casts text implicitly).
+var vectorFromText = map[string]string{"mysql": "STRING_TO_VECTOR", "mariadb": "VEC_FromText"}
+
 // NewDialect builds the MySQL dialect.
 func NewDialect(id string) *db.BaseDialect {
 	return &db.BaseDialect{
 		ID: id, QuoteL: "`", QuoteR: "`", Fold: db.FoldNone, Params: db.ParamQuestion,
 		LexOpts: lexOptions, Reserved: reserved, KeywordSet: keywords, FuncList: functions, TypeList: types,
 		StringBackslash: true,
+		ValueExpr: func(k db.Kind, expr string) string {
+			if f := vectorFromText[id]; k == db.KindVector && f != "" {
+				return f + "(" + expr + ")"
+			}
+			return expr
+		},
 	}
 }
 
@@ -113,6 +124,8 @@ func KindOf(t string) db.Kind {
 		return db.KindBytes
 	case "JSON":
 		return db.KindJSON
+	case "VECTOR":
+		return db.KindVector
 	}
 	return db.KindOther
 }

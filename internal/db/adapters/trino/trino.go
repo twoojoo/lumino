@@ -87,7 +87,7 @@ func KindOf(t string) db.Kind {
 		return db.KindText
 	case "VARBINARY":
 		return db.KindBytes
-	case "JSON":
+	case "JSON", "VARIANT":
 		return db.KindJSON
 	case "UUID":
 		return db.KindUUID
@@ -103,6 +103,11 @@ func KindOf(t string) db.Kind {
 // their named fields, or lists when the fields are anonymous.
 func convert(_ *db.Column, v any) any {
 	switch x := v.(type) {
+	case trino.Variant: // Iceberg v3 VARIANT (Trino 481+): its JSON text
+		if !x.Valid {
+			return nil
+		}
+		return x.String()
 	case trino.Row:
 		if !x.Valid {
 			return nil
@@ -211,6 +216,21 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		Convert:  convert,
 		MapError: mapError,
 		NoTx:     true,
+		CurrentSchema: func(ctx context.Context, q sqlbase.Querier) (string, error) {
+			return sqlbase.One(ctx, q, "SELECT current_schema")
+		},
+		// USE is kept by the session's connection (X-Trino-Set-Catalog/Schema)
+		SetCurrentSchema: func(ctx context.Context, q sqlbase.Querier, schema string) error {
+			_, err := q.ExecContext(ctx, "USE "+dia.QuoteAlways(schema))
+			return err
+		},
+		SetCurrentCatalog: func(ctx context.Context, q sqlbase.Querier, catalog, schema string) error {
+			if schema == "" {
+				return fmt.Errorf("choose a schema of %s: Trino switches catalog with USE catalog.schema", catalog)
+			}
+			_, err := q.ExecContext(ctx, "USE "+dia.QuoteAlways(catalog)+"."+dia.QuoteAlways(schema))
+			return err
+		},
 		ReturnsRows: func(stmt string) bool {
 			// every Trino statement returns a result (DDL reports a row)
 			w := sqlx.Words(stmt, &lexOptions, 1)

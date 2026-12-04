@@ -6,7 +6,7 @@ name: lumino-dev
 
 services:
   postgres:
-    image: postgres:17-alpine
+    image: postgres:18-alpine
     environment:
       POSTGRES_USER: lumino
       POSTGRES_PASSWORD: lumino
@@ -25,7 +25,7 @@ services:
       retries: 60
 
   cockroach:
-    image: cockroachdb/cockroach:latest-v25.3
+    image: cockroachdb/cockroach:latest-v26.4
     # in-memory store: disposable, and no "insufficient capacity" refusals
     # on nearly full disks (CI runners)
     command: start-single-node --insecure --store=type=mem,size=1GiB --cache=256MiB --max-sql-memory=256MiB
@@ -36,7 +36,7 @@ services:
       retries: 60
 
   mysql:
-    image: mysql:8.4
+    image: mysql:9.7
     environment:
       MYSQL_ROOT_PASSWORD: lumino
       MYSQL_DATABASE: lumino
@@ -52,7 +52,7 @@ services:
       retries: 60
 
   mariadb:
-    image: mariadb:11.4
+    image: mariadb:11.8
     environment:
       MARIADB_ROOT_PASSWORD: lumino
       MARIADB_DATABASE: lumino
@@ -70,7 +70,7 @@ services:
     ports: ["127.0.0.1:55400:4000"]
 
   mssql:
-    image: mcr.microsoft.com/mssql/server:2022-latest
+    image: mcr.microsoft.com/mssql/server:2025-latest
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: "Lumino_pass1"
@@ -78,7 +78,7 @@ services:
     ports: ["127.0.0.1:55433:1433"]
 
   oracle:
-    image: gvenzl/oracle-free:23-slim-faststart
+    image: gvenzl/oracle-free:23.26.4-slim-faststart
     environment:
       ORACLE_PASSWORD: lumino
       APP_USER: lumino
@@ -90,7 +90,7 @@ services:
       retries: 120
 
   clickhouse:
-    image: clickhouse/clickhouse-server:25.8
+    image: clickhouse/clickhouse-server:26.8
     environment:
       CLICKHOUSE_USER: lumino
       CLICKHOUSE_PASSWORD: lumino
@@ -111,8 +111,9 @@ services:
     ports: ["127.0.0.1:55050:3050"]
 
   scylla:
-    image: scylladb/scylla:6.2
-    command: --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1
+    image: scylladb/scylla:2026.1
+    # no write refusals on nearly full disks (2025.4+ guardrail)
+    command: --smp 1 --memory 750M --overprovisioned 1 --developer-mode 1 --critical-disk-utilization-level 1
     ports: ["127.0.0.1:55042:9042"]
 
   cassandra:
@@ -131,8 +132,10 @@ services:
 
   # single-node replica set (transactions, change streams); the health
   # check initiates it. Clients connect directly (directConnection).
+  # the current major release; the secure set and the sharded cluster stay
+  # on 8.0 (long-term support line)
   mongo:
-    image: mongo:8.0
+    image: mongo:9.0
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports: ["127.0.0.1:55017:27017"]
     healthcheck:
@@ -220,7 +223,7 @@ services:
     ports: ["127.0.0.1:55018:27017"]
 
   trino:
-    image: trinodb/trino:476
+    image: trinodb/trino:484
     ports: ["127.0.0.1:55080:8080"]
 
   # SSH bastion for tunnel tests: user lumino / password lumino, or the

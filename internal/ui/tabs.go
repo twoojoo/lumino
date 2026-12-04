@@ -197,7 +197,13 @@ func (a *App) currentConn() string {
 
 // newConsole opens a SQL console on a connection.
 func (a *App) newConsole(connID, schema, text string) *ConsoleTab {
-	t := newConsoleTab(a, prefs.TabState{Kind: "console", ConnID: connID, Schema: schema, Text: text})
+	return a.newConsoleIn(connID, "", schema, text)
+}
+
+// newConsoleIn opens a console on a catalog and schema (catalog "" = the
+// connection's).
+func (a *App) newConsoleIn(connID, catalog, schema, text string) *ConsoleTab {
+	t := newConsoleTab(a, prefs.TabState{Kind: "console", ConnID: connID, Schema: schema, Catalog: catalog, Text: text})
 	a.addTab(t)
 	return t
 }

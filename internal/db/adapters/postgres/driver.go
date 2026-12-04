@@ -109,6 +109,7 @@ var libpqOnly = map[string]bool{
 // the connection, everything else is sent as a server setting.
 func applyParams(cc *pgx.ConnConfig, cfg *db.Config, host string, port uint16) error {
 	ssl := map[string]string{}
+	auth := map[string]string{}
 	for k, v := range cfg.Params {
 		key := strings.ToLower(strings.TrimSpace(k))
 		if !libpqOnly[key] {
@@ -147,11 +148,28 @@ func applyParams(cc *pgx.ConnConfig, cfg *db.Config, host string, port uint16) e
 			default:
 				return fmt.Errorf("invalid target_session_attrs %q", v)
 			}
-		case "sslmode", "sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation":
+		case "sslmode", "sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation", "sslcertmode":
 			ssl[key] = v
+		case "channel_binding", "require_auth", "min_protocol_version", "max_protocol_version":
+			auth[key] = v
 		}
 		// other keywords (keepalives, gssencmode…) have no pgx equivalent
 		// here: ignored rather than sent to the server
+	}
+	// authentication and protocol restrictions, validated by pgconn
+	if len(auth) > 0 {
+		conn := "host=" + quoteConnValue(host)
+		for k, v := range auth {
+			conn += " " + k + "=" + quoteConnValue(v)
+		}
+		pc, err := pgconn.ParseConfig(conn)
+		if err != nil {
+			return fmt.Errorf("connection parameters: %w", err)
+		}
+		cc.ChannelBinding = pc.ChannelBinding
+		cc.RequireAuth = pc.RequireAuth
+		cc.MinProtocolVersion = pc.MinProtocolVersion
+		cc.MaxProtocolVersion = pc.MaxProtocolVersion
 	}
 	// ssl* keywords apply only when the TLS settings are left to the default
 	if len(ssl) > 0 && cfg.TLS.Mode == "" {

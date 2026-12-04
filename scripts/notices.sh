@@ -57,5 +57,11 @@ HDR
     printf -- '--------------------------------------------------------------------------------\n'
     cat "$dir/LICENSE"
   done
+  # sqlite-vec, bundled by modernc.org/sqlite/vec under its own license
+  dir="$(GOFLAGS=-mod=mod go list -m -f '{{.Dir}}' modernc.org/sqlite)"
+  printf '\n================================================================================\n'
+  printf 'sqlite-vec v0.1.9 (modernc.org/sqlite/vec)\nLicense: MIT\n'
+  printf -- '--------------------------------------------------------------------------------\n'
+  cat "$dir/LICENSE-SQLITE_VEC"
 } > "$OUT"
 echo "wrote $OUT ($(grep -c '^License:' "$OUT") components)"

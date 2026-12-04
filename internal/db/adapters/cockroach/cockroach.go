@@ -79,6 +79,10 @@ func (c *catalog) Schemas(ctx context.Context, cat string) ([]db.Schema, error) 
 }
 
 func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
+	switch ref.Type {
+	case db.ObjFunction, db.ObjProcedure:
+		return c.routineDDL(ctx, ref)
+	}
 	s, err := sqlbase.One(ctx, c.DB, "SELECT create_statement FROM [SHOW CREATE "+c.D.Qualified(ref)+"]")
 	if err != nil {
 		return "", postgres.MapError(err)
@@ -87,4 +91,25 @@ func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 		return "", fmt.Errorf("%s not found", ref)
 	}
 	return strings.TrimRight(s, ";\n") + ";\n", nil
+}
+
+// routineDDL is the definition of a function or procedure (SHOW CREATE
+// lists every overload of the name).
+func (c *catalog) routineDDL(ctx context.Context, ref db.ObjectRef) (string, error) {
+	kw := "FUNCTION"
+	if ref.Type == db.ObjProcedure {
+		kw = "PROCEDURE"
+	}
+	recs, err := sqlbase.Recs(ctx, c.DB, "SELECT create_statement AS s FROM [SHOW CREATE "+kw+" "+c.D.Qualified(ref)+"]")
+	if err != nil {
+		return "", postgres.MapError(err)
+	}
+	var defs []string
+	for _, r := range recs {
+		defs = append(defs, strings.TrimRight(r["s"], ";\n")+";\n")
+	}
+	if len(defs) == 0 {
+		return "", fmt.Errorf("%s not found", ref)
+	}
+	return strings.Join(defs, "\n"), nil
 }

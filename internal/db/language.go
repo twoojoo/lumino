@@ -27,6 +27,9 @@ type BrowseQuery struct {
 	// DocumentLanguage); "" / 0 = all fields, no limit.
 	Projection string
 	Limit      int64
+	// Columns of the relation, when known: SQL dialects with a ReadExpr
+	// select the columns their driver can't read through an expression.
+	Columns []TableColumn
 }
 
 // CompletionRef is an object referenced by a statement.

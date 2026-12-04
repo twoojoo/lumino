@@ -124,7 +124,8 @@ func (sp *splitter) emit(a, b int, block bool) {
 	if b <= a {
 		return
 	}
-	if block && sp.o.BlockSemicolon && !strings.HasSuffix(trimmed, ";") {
+	// PL/SQL units end with ";" (not JavaScript MLE module bodies)
+	if block && sp.o.BlockSemicolon && !strings.HasSuffix(trimmed, ";") && !strings.HasSuffix(trimmed, "}") {
 		trimmed += ";"
 	}
 	sp.out = append(sp.out, Statement{Text: trimmed, Start: a, End: b})
@@ -206,7 +207,7 @@ func (sp *splitter) run() []Statement {
 				if up == "BEGIN" {
 					body = true
 				}
-			case "APPLY":
+			case "APPLY", "COMMIT": // APPLY BATCH; COMMIT TRANSACTION (Cassandra 6)
 				if sp.o.ApplyEndsBlock {
 					depth = max(0, depth-1)
 				}
@@ -377,4 +378,3 @@ func hasClause(stmt string, o *Options, kws ...string) bool {
 	}
 	return false
 }
-

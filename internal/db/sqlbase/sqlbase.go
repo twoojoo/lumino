@@ -48,7 +48,9 @@ type Hooks struct {
 	Cancel           func(ctx context.Context, db *sql.DB, sessionID string) bool
 	CurrentSchema    func(ctx context.Context, q Querier) (string, error)
 	SetCurrentSchema func(ctx context.Context, q Querier, schema string) error
-	SetReadOnly      func(ctx context.Context, q Querier, on bool) error
+	// SetCurrentCatalog switches catalog and schema (db.CatalogSession).
+	SetCurrentCatalog func(ctx context.Context, q Querier, catalog, schema string) error
+	SetReadOnly       func(ctx context.Context, q Querier, on bool) error
 	// Notices returns a function draining the server notices of a session
 	// connection (RAISE NOTICE, PRINT…), registered when the session opens.
 	Notices func(c *sql.Conn) func() []string
@@ -590,6 +592,24 @@ func (s *Session) SetCurrentSchema(ctx context.Context, schema string) error {
 		}
 	}
 	return s.c.mapErr(s.c.H.SetCurrentSchema(ctx, s.q(), schema))
+}
+
+// SetCurrentCatalog implements db.CatalogSession.
+func (s *Session) SetCurrentCatalog(ctx context.Context, catalog, schema string) error {
+	if err := s.enter(); err != nil {
+		return err
+	}
+	defer s.op.Unlock()
+	if s.c.H.SetCurrentCatalog == nil {
+		return db.ErrNotSupported
+	}
+	s.closeCursor()
+	if s.conn == nil {
+		if err := s.connect(ctx); err != nil {
+			return err
+		}
+	}
+	return s.c.mapErr(s.c.H.SetCurrentCatalog(ctx, s.q(), catalog, schema))
 }
 
 // Close ends the session. Its connection is discarded rather than returned

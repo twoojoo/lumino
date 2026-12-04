@@ -80,7 +80,7 @@ ORDER BY c.relname`, schema.Schema)
 			out = append(out, o)
 		}
 	}
-	if !c.Cockroach && (sqlbase.Wants(types, db.ObjFunction) || sqlbase.Wants(types, db.ObjProcedure)) {
+	if sqlbase.Wants(types, db.ObjFunction) || sqlbase.Wants(types, db.ObjProcedure) {
 		recs, err := sqlbase.Recs(ctx, c.DB, `
 SELECT p.proname AS name, p.prokind AS kind, pg_catalog.pg_get_function_identity_arguments(p.oid) AS args,
        COALESCE(pg_catalog.pg_get_function_result(p.oid), '') AS result
@@ -137,7 +137,9 @@ func (c *Catalog) Table(ctx context.Context, ref db.ObjectRef) (*db.TableInfo, e
 		return nil, err
 	}
 	t := &db.TableInfo{Ref: ref, RowEstimate: -1}
-	generated := "CASE WHEN a.attgenerated = 's' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) ELSE '' END"
+	// 's' stored, 'v' virtual (PostgreSQL 18+)
+	generated := "CASE WHEN a.attgenerated IN ('s', 'v') THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) ELSE '' END"
+	genKind := "a.attgenerated::text"
 	defExpr := "CASE WHEN a.attgenerated = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END"
 	hidden := "false"
 	if c.Cockroach {
@@ -146,6 +148,7 @@ func (c *Catalog) Table(ctx context.Context, ref db.ObjectRef) (*db.TableInfo, e
 		generated = "COALESCE(ic.generation_expression, '')"
 		defExpr = "CASE WHEN COALESCE(ic.generation_expression, '') = '' THEN pg_catalog.pg_get_expr(d.adbin, d.adrelid) END"
 		hidden = "COALESCE(ic.is_hidden = 'YES', false)"
+		genKind = "''"
 	}
 	icJoin := ""
 	if c.Cockroach {
@@ -159,7 +162,7 @@ LEFT JOIN information_schema.columns ic ON ic.table_schema = $2 AND ic.table_nam
 	cols, err := sqlbase.Recs(ctx, c.DB, `
 SELECT a.attname AS name, pg_catalog.format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable,
        COALESCE(`+defExpr+`, '') AS def, d.adbin IS NOT NULL AS hasdef,
-       COALESCE(a.attidentity, '') AS ident, `+generated+` AS gen, `+hidden+` AS hidden,
+       COALESCE(a.attidentity, '') AS ident, `+generated+` AS gen, `+genKind+` AS genkind, `+hidden+` AS hidden,
        COALESCE(pg_catalog.col_description(a.attrelid, a.attnum), '') AS comment
 FROM pg_catalog.pg_attribute a
 LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum`+icJoin+`
@@ -176,7 +179,7 @@ ORDER BY a.attnum`, args...)
 		}
 		def := r["def"]
 		tc := db.TableColumn{Name: r["name"], Type: r["type"], Kind: KindOfFormatted(r["type"]), Nullable: r.Bool("nullable"),
-			Default: def, HasDefault: def != "", Comment: r["comment"], Generated: r["gen"]}
+			Default: def, HasDefault: def != "", Comment: r["comment"], Generated: r["gen"], Virtual: r["genkind"] == "v"}
 		if r["ident"] != "" || strings.HasPrefix(def, "nextval(") || strings.Contains(def, "unique_rowid()") {
 			tc.AutoIncr = true
 		}
@@ -266,10 +269,13 @@ ORDER BY i.indisprimary DESC, ic.relname`, oid)
 		t.Indexes = append(t.Indexes, ix)
 	}
 
-	if !c.Cockroach {
+	{
 		trg, err := sqlbase.Recs(ctx, c.DB, `
 SELECT t.tgname AS name, pg_catalog.pg_get_triggerdef(t.oid, true) AS def, t.tgtype::int AS tgtype
 FROM pg_catalog.pg_trigger t WHERE t.tgrelid = $1 AND NOT t.tgisinternal ORDER BY t.tgname`, oid)
+		if err != nil && c.Cockroach {
+			trg, err = nil, nil // pg_get_triggerdef: CockroachDB 26.2+
+		}
 		if err != nil {
 			return nil, MapError(err)
 		}

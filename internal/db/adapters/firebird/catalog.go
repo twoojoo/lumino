@@ -20,8 +20,7 @@ type catalog struct {
 // right away: an idle pooled attachment that keeps a transaction open holds
 // metadata locks and blocks DDL from other sessions.
 func (c *catalog) recs(ctx context.Context, query string, args ...any) ([]sqlbase.Rec, error) {
-	// not ReadOnly: the driver would keep the connection read-only afterwards
-	tx, err := c.db.BeginTx(ctx, nil)
+	tx, err := c.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}

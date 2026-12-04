@@ -42,6 +42,7 @@ date_trunc date_part age now clock_timestamp generate_series regexp_replace rege
 string_to_array unnest left right initcap md5 gen_random_uuid nextval currval setval pg_size_pretty
 pg_total_relation_size pg_relation_size current_setting set_config format quote_ident quote_literal
 row_to_json to_json to_jsonb bool_and bool_or every percentile_cont percentile_disc mode
+uuidv4 uuidv7 uuid_extract_timestamp uuid_extract_version
 `)...)
 
 var types = strings.Fields(`
@@ -113,7 +114,7 @@ func KindOf(t string) db.Kind {
 		return db.KindArray
 	}
 	switch t {
-	case "INT2", "INT4", "INT8", "SMALLINT", "INTEGER", "BIGINT", "OID", "INT", "SERIAL", "BIGSERIAL", "XID":
+	case "INT2", "INT4", "INT8", "SMALLINT", "INTEGER", "BIGINT", "OID", "INT", "SERIAL", "BIGSERIAL", "XID", "OID8", "XID8":
 		return db.KindInt
 	case "FLOAT4", "FLOAT8", "REAL", "DOUBLE PRECISION", "FLOAT":
 		return db.KindFloat

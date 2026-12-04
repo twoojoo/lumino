@@ -59,7 +59,7 @@ match extract replaceAll lowerUTF8 upperUTF8 generateUUIDv4 cityHash64 sipHash64
 var types = strings.Fields(`
 UInt8 UInt16 UInt32 UInt64 UInt128 UInt256 Int8 Int16 Int32 Int64 Int128 Int256 Float32 Float64 Decimal
 Decimal32 Decimal64 Decimal128 Bool String FixedString UUID Date Date32 DateTime DateTime64 Enum8 Enum16 Array
-Tuple Map Nullable LowCardinality IPv4 IPv6 JSON
+Tuple Map Nullable LowCardinality IPv4 IPv6 JSON Time Time64 BFloat16 Dynamic Variant QBit
 `)
 
 var lexOptions = sqlx.Options{Backticks: true, BackslashEscape: true}
@@ -95,9 +95,14 @@ func (d *dialect) BuildChange(ref db.ObjectRef, chg db.Change, literal bool) (st
 		for i, cv := range chg.Values {
 			cols[i], vals[i] = d.Quote(cv.Column), val(cv)
 		}
-		return fmt.Sprintf("INSERT INTO %s (%s) VALUES (%s)", table, strings.Join(cols, ", "), strings.Join(vals, ", ")), args
+		// a row typed in the grid is written now and kept even when equal to
+		// another one (async inserts and insert deduplication are on by
+		// default in recent servers)
+		return fmt.Sprintf("INSERT INTO %s (%s) SETTINGS async_insert = 0, insert_deduplicate = 0 VALUES (%s)", table,
+			strings.Join(cols, ", "), strings.Join(vals, ", ")), args
 	case db.OpDelete:
-		return fmt.Sprintf("ALTER TABLE %s DELETE WHERE %s", table, db.KeyWhere(d, chg.Key, val)), args
+		// lightweight delete: rows are masked at once, no part rewrite
+		return fmt.Sprintf("DELETE FROM %s WHERE %s", table, db.KeyWhere(d, chg.Key, val)), args
 	}
 	sets := make([]string, len(chg.Values))
 	for i, cv := range chg.Values {
@@ -178,8 +183,10 @@ func KindOf(t string) db.Kind {
 		return db.KindInterval
 	case strings.HasPrefix(base, "UINT") || strings.HasPrefix(base, "INT"):
 		return db.KindInt
-	case strings.HasPrefix(base, "FLOAT"):
+	case strings.HasPrefix(base, "FLOAT") || base == "BFLOAT16":
 		return db.KindFloat
+	case base == "TIME" || base == "TIME64":
+		return db.KindTime
 	case strings.HasPrefix(base, "DECIMAL"):
 		return db.KindDecimal
 	case base == "BOOL":
@@ -248,6 +255,7 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	if ro, _ := sqlbase.One(ctx, sdb, "SELECT getSetting('readonly')"); versionAtLeast(ver, 25, 6) && ro != "1" {
 		stmtSettings = ch.Settings{"output_format_native_use_flattened_dynamic_and_json_serialization": 1}
 	}
+	killNoopSetting := versionAtLeast(ver, 26, 11)
 	dia := newDialect()
 	h := sqlbase.Hooks{
 		Kind:     KindOf,
@@ -273,7 +281,12 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 			return ch.Context(ctx, ch.WithQueryID(id)), id
 		},
 		Cancel: func(ctx context.Context, sdb *sql.DB, id string) bool {
-			_, err := sdb.ExecContext(ctx, "KILL QUERY WHERE query_id = ? ASYNC", id)
+			q := "KILL QUERY WHERE query_id = ? ASYNC"
+			if killNoopSetting {
+				// 26.11+ throws when the query already finished
+				q += " SETTINGS kill_throw_if_noop = 0"
+			}
+			_, err := sdb.ExecContext(ctx, q, id)
 			return err == nil
 		},
 	}
@@ -283,10 +296,34 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 }
 
 func convert(col *db.Column, v any) any {
-	if b, ok := v.([]byte); ok && col.Kind == db.KindText {
-		return string(b)
+	switch x := v.(type) {
+	case []byte:
+		if col.Kind == db.KindText {
+			return string(x)
+		}
+	case time.Duration: // Time / Time64 (25.12+): [-]HHH:MM:SS[.fraction]
+		return formatTime(x)
+	case *time.Duration:
+		if x == nil {
+			return nil
+		}
+		return formatTime(*x)
 	}
 	return bigInts(v)
+}
+
+// formatTime renders a Time value like the server does.
+func formatTime(d time.Duration) string {
+	sign := ""
+	if d < 0 {
+		sign, d = "-", -d
+	}
+	h, m, sec := int64(d/time.Hour), int64(d/time.Minute)%60, int64(d/time.Second)%60
+	s := fmt.Sprintf("%s%02d:%02d:%02d", sign, h, m, sec)
+	if ns := int64(d % time.Second); ns != 0 {
+		s += strings.TrimRight(fmt.Sprintf(".%09d", ns), "0")
+	}
+	return s
 }
 
 var bigIntType = reflect.TypeOf(big.Int{})

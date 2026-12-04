@@ -74,6 +74,17 @@ type BaseDialect struct {
 	StringBackslash bool
 	// QualifyCatalog includes the catalog in qualified names.
 	QualifyCatalog bool
+	// ValueExpr wraps the placeholder or literal of an edited value of
+	// kind k (e.g. STRING_TO_VECTOR(?) for vectors); nil = unchanged.
+	ValueExpr func(k Kind, expr string) string
+}
+
+// WrapValue implements ValueWrapper.
+func (d *BaseDialect) WrapValue(k Kind, expr string) string {
+	if d.ValueExpr == nil {
+		return expr
+	}
+	return d.ValueExpr(k, expr)
 }
 
 func (d *BaseDialect) Name() string        { return d.ID }
@@ -169,6 +180,13 @@ func (d *BaseDialect) SelectAll(ref ObjectRef, where, orderBy string) string {
 		b.WriteString(o)
 	}
 	return b.String()
+}
+
+// ColumnReader is implemented by dialects whose driver can't read some
+// column types directly (Oracle VECTOR with go-ora): ReadExpr returns the
+// expression selecting c, or "" to select it as is.
+type ColumnReader interface {
+	ReadExpr(c TableColumn) string
 }
 
 // QuoteString renders a string literal.

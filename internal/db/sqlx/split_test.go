@@ -248,6 +248,24 @@ func TestSplitCQLBatch(t *testing.T) {
 	}
 }
 
+// Cassandra 6 (Accord) transactions end at COMMIT TRANSACTION, and END IF
+// inside them doesn't close the block.
+func TestSplitCQLTransaction(t *testing.T) {
+	o := &Options{SlashComments: true, ApplyEndsBlock: true, BlockStart: func(w []string) bool { return w[0] == "BEGIN" }}
+	s := `BEGIN TRANSACTION
+  LET a = (SELECT balance FROM acct WHERE id = 1);
+  IF a.balance >= 10 THEN
+    UPDATE acct SET balance -= 10 WHERE id = 1;
+    UPDATE acct SET balance += 10 WHERE id = 2;
+  END IF
+COMMIT TRANSACTION;
+SELECT * FROM acct;`
+	got := texts(Split(s, o))
+	if len(got) != 2 || !strings.HasSuffix(got[0], "COMMIT TRANSACTION") || got[1] != "SELECT * FROM acct" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestReturnsRowsClause(t *testing.T) {
 	o := &Options{}
 	cases := map[string]bool{
@@ -281,5 +299,15 @@ func TestSplitReviewCases(t *testing.T) {
 	pg := &Options{DollarQuotes: true, NestedComments: true}
 	if got := Split("SELECT E'a\nb\\'c'; SELECT 2; SELECT 3", pg); len(got) != 3 {
 		t.Errorf("multi-line E string: %+v", got)
+	}
+}
+
+// Oracle q'…' strings may hold quotes, semicolons and lines.
+func TestSplitOracleQQuotes(t *testing.T) {
+	o := &Options{QQuotes: true, SlashLine: true}
+	s := "SELECT q'[it's; here]' FROM dual;\nSELECT nq'{a\n;b}', Q'!x'!' FROM dual;\nSELECT 1 FROM dual"
+	got := texts(Split(s, o))
+	if len(got) != 3 || got[0] != "SELECT q'[it's; here]' FROM dual" || !strings.HasSuffix(got[1], "Q'!x'!' FROM dual") {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -330,7 +330,7 @@ func (t *TableTab) validationDialog(validator string) {
 		return
 	}
 	f := newFormDialog(a, dl, "Validation of "+t.ref.Name, "The validator is a query document or {$jsonSchema: …}; {} removes the rules. "+
-		"Level: strict (all writes), moderate (valid documents only), off. Action: error (refuse) or warn (log).",
+		"Level: strict (all writes), moderate (valid documents only), constraint (every document, MongoDB 9.0+, set from strict), off. Action: error (refuse) or warn (log).",
 		func(v []string) error {
 			stmt, err := dl.AdminStatement("setValidator", t.ref, v[0], strings.TrimSpace(v[1]), strings.TrimSpace(v[2]))
 			if err != nil {
@@ -340,7 +340,7 @@ func (t *TableTab) validationDialog(validator string) {
 			return nil
 		},
 		multiField("Validator", validator),
-		plainField("Level", "strict | moderate | off", "strict", false),
+		plainField("Level", "strict | moderate | constraint | off", "strict", false),
 		plainField("Action", "error | warn", "error", false))
 	a.overlay = f
 }

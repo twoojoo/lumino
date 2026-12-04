@@ -31,6 +31,9 @@ const (
 	KindArray
 	// KindObjectID is a MongoDB ObjectId (24 hex digits as a string).
 	KindObjectID
+	// KindVector is an embedding vector, shown and edited as the text
+	// [1,2.5,…] (see FormatVector / ParseValue).
+	KindVector
 )
 
 func (k Kind) String() string {
@@ -65,6 +68,8 @@ func (k Kind) String() string {
 		return "array"
 	case KindObjectID:
 		return "objectid"
+	case KindVector:
+		return "vector"
 	}
 	return "other"
 }
@@ -194,6 +199,7 @@ type TableColumn struct {
 	HasDefault   bool
 	AutoIncr     bool // identity / serial / auto_increment
 	Generated    string
+	Virtual      bool // generated column computed when read (not stored)
 	Comment      string
 	PrimaryKeyNo int // 1-based position in the primary key, 0 = not part of it
 }

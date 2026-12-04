@@ -61,11 +61,11 @@ SELECT id, email FROM customers WHERE updated_at > now() - interval '1 day';`,
 			"Edit rows of tables with a primary key; every change is reviewed as SQL before saving.",
 		},
 		Notes: []string{
-			"Functions, procedures and triggers are not listed in the navigator for CockroachDB.",
+			"Triggers are shown from CockroachDB 26.2, which added pg_get_triggerdef.",
 		},
 		ExampleTitle: "Explore a cluster",
 		Example: `SHOW DATABASES;
-SELECT * FROM crdb_internal.ranges LIMIT 20;
+SHOW RANGES FROM TABLE orders;
 EXPLAIN ANALYZE SELECT count(*) FROM orders WHERE created_at > now() - INTERVAL '7 days';`,
 	},
 	{
@@ -196,10 +196,14 @@ GO`,
 		},
 		Highlights: []string{
 			"Schemas, tables, views, materialized views, functions, procedures, sequences and triggers in the navigator.",
-			"Binds written as :name are highlighted as parameters.",
+			"Binds written as :name are highlighted as parameters; q'[…]' strings and JavaScript MLE modules (up to the / line) are split correctly.",
+			"VECTOR columns (Oracle AI Database 26ai) shown and edited as [1, 0.5, …] text, with their dimensions and format in the table view.",
 			"Server-side cancel of long statements.",
 			"Manual transactions with commit and rollback; inline editing reviewed as SQL.",
 			"TLS and SSH tunnels.",
+		},
+		Notes: []string{
+			"go-ora can't read VECTOR values yet: the table view selects them with FROM_VECTOR, in the console write FROM_VECTOR(column) yourself.",
 		},
 		ExampleTitle: "PL/SQL with /",
 		Example: `CREATE OR REPLACE PROCEDURE raise_balance(p_id NUMBER, p_amount NUMBER) AS
@@ -285,6 +289,7 @@ SELECT n FROM customer_count;`,
 			"Explain with executed statistics: the plan stage by stage, and an index suggested (equality, sort, range) when the query scans the collection or sorts in memory.",
 			"Index advisor: collection sizes, index usage since the server started, unused indexes and indexes made useless by another one, hidden or dropped after review; the profiler's slow queries with the index they need.",
 			"Change streams followed live, server activity (operations per second, connections, memory, running operations with kill), import and export in Extended JSON, JSON lines, CSV and BSON.",
+			"Pipeline templates for Atlas Search and Vector Search ($search, $searchMeta, $vectorSearch) and hybrid search ($rankFusion, $scoreFusion).",
 			"SQL to MongoDB translation: SELECT with WHERE, GROUP BY, HAVING, ORDER BY and LIMIT, INSERT, UPDATE and DELETE become find, aggregate and write statements.",
 			"Cluster status: replica set members with state, health, optime and replication lag, the oplog window and size; on mongos the shards, the balancer, sharded collections with their shard key and chunks per shard, and the primary shard of each database.",
 			"Export to code: a find, aggregate, count, distinct or write statement (or a pipeline from the builder) becomes Go, Python, Node.js, Java or C# code for the official driver, as a snippet or a complete program, with the BSON types kept.",
@@ -293,7 +298,7 @@ SELECT n FROM customer_count;`,
 			"Built for large collections: field completion samples a collection only when a statement uses it, documents are converted for the tree and JSON views only when shown, scripts read the fields they touch, imports insert batches in parallel, and an unfiltered count reads the collection metadata.",
 		},
 		Notes: []string{
-			"MongoDB 5.0 or newer. Transactions need a replica set or a sharded cluster.",
+			"MongoDB 5.0 or newer (tested with 8.0 and 9.0; 5.0 and 6.0 are past their end of life). Transactions need a replica set or a sharded cluster.",
 			"Read-only sessions are enforced by Lumino (every statement is parsed and classified), MongoDB has no server-side read-only session.",
 			"Field names with dots or a leading $ and composite _id documents are edited too (update pipelines with $setField / $unsetField, MongoDB 5.0+).",
 		},
@@ -384,6 +389,7 @@ SELECT * FROM metrics.readings WHERE sensor_id = 7 AND day = '2026-10-01' LIMIT 
 		},
 		Notes: []string{
 			"The data grid is read-only for Trino: run INSERT/UPDATE statements from the console where the connector supports them.",
+			"A console opened on a schema of the navigator runs in that catalog and schema (USE catalog.schema).",
 		},
 		ExampleTitle: "A federated query",
 		Example: `SELECT o.order_id, c.name, o.total
