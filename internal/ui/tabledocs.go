@@ -79,6 +79,9 @@ func (t *TableTab) docEditBlocked() string {
 // reviewDoc shows the statement of document changes, then applies them.
 func (t *TableTab) reviewDoc(title string, changes []db.Change) error {
 	a := t.a
+	if !t.flushEdits() {
+		return errors.New("fix the value being edited first")
+	}
 	if why := t.docEditBlocked(); why != "" {
 		return errors.New(why)
 	}

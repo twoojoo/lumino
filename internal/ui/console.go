@@ -111,7 +111,7 @@ func newConsoleTab(a *App, st prefs.TabState) *ConsoleTab {
 	t.value = newValuePanel(a)
 	t.msgList.Axis = layout.Vertical
 	if c, ok := a.prefs.Conn(st.ConnID); ok && prefsProtected(c) && st.Kind == "console" && st.Text == "" {
-		t.manual = true // protected connections start with manual transactions
+		t.manual = true // an empty restored console: as a new one (newConsoleIn)
 	}
 	n := 1
 	for _, x := range a.tabs {
@@ -130,6 +130,28 @@ func newConsoleTab(a *App, st prefs.TabState) *ConsoleTab {
 }
 
 func prefsProtected(c *db.Config) bool { return prefs.Protected(c) }
+
+// hasTx reports whether the database has transactions (assumed until the
+// connection tells: a MongoDB server may or may not).
+func (t *ConsoleTab) hasTx() bool {
+	cs := t.cs()
+	return cs.conn == nil || cs.caps().Transactions
+}
+
+// permanentWhy tells why changes of kind k can't be rolled back in this
+// console ("" = they wait for a commit).
+func (t *ConsoleTab) permanentWhy(k db.StmtKind) string {
+	caps := t.cs().caps()
+	switch {
+	case !caps.Transactions:
+		return "This database has no transactions: changes are permanent."
+	case !t.manual:
+		return "Auto-commit is on: changes are permanent."
+	case caps.DDLCommits && k >= db.StmtDDL:
+		return "This database commits DDL by itself, with the open transaction: a rollback can't undo it."
+	}
+	return ""
+}
 
 func (t *ConsoleTab) cs() *connState { return t.a.connState(t.connID) }
 
@@ -185,7 +207,10 @@ func (t *ConsoleTab) StatusInfo() string {
 		parts = append(parts, "schema "+t.schema)
 	}
 	mode := "auto-commit"
-	if t.manual {
+	switch {
+	case !t.hasTx():
+		mode = "no transactions"
+	case t.manual:
 		mode = "manual tx"
 	}
 	if t.txActive {
@@ -468,9 +493,9 @@ func (t *ConsoleTab) run(all bool) {
 		}
 		t.execute(stmts)
 	}
-	if worst.Modifies() && a.connProtected(t.connID) && !t.manual {
-		msg := fmt.Sprintf("Run %d statement(s) with %s changes on the protected connection %s? Auto-commit is on: changes are permanent.",
-			len(stmts), worst.String(), t.cs().name())
+	if why := t.permanentWhy(worst); worst.Modifies() && a.connProtected(t.connID) && why != "" {
+		msg := fmt.Sprintf("Run %d statement(s) with %s changes on the protected connection %s? %s",
+			len(stmts), worst.String(), t.cs().name(), why)
 		c := newConfirm(a, "Run on production", msg+"\n\n"+preview(stmts), true, func(bool) { exec() })
 		if worst == db.StmtDestructive {
 			c.typeName, c.prodCtx = t.cs().name(), t.cs().name()
@@ -500,7 +525,11 @@ func (t *ConsoleTab) runtimeGuard(manual bool) db.Guard {
 			return nil
 		}
 		answer := make(chan bool, 1)
+		var shown overlay // UI goroutine
 		a.post(func() {
+			if ctx.Err() != nil {
+				return
+			}
 			msg := fmt.Sprintf("The script runs a %s operation on the protected connection %s:\n\n%s\n\nAuto-commit is on: changes are permanent. "+
 				"Allowing it also allows the next %s operations of this run.", kind, name, desc, kind)
 			c := newConfirm(a, "Script on production", msg, true, func(bool) { answer <- true })
@@ -509,7 +538,8 @@ func (t *ConsoleTab) runtimeGuard(manual bool) db.Guard {
 				c.typeName, c.prodCtx = name, name
 			}
 			c.okLabel = "Allow"
-			a.overlay = c
+			shown = c
+			a.pushOverlay(c) // never over a dialog being filled in
 		})
 		select {
 		case ok := <-answer:
@@ -519,6 +549,11 @@ func (t *ConsoleTab) runtimeGuard(manual bool) db.Guard {
 			approved = max(approved, kind)
 			return nil
 		case <-ctx.Done():
+			a.post(func() {
+				if shown != nil {
+					a.dropOverlay(shown)
+				}
+			})
 			return ctx.Err()
 		}
 	}
@@ -559,7 +594,7 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		t.cancelRun = cancel
-		manual := t.manual
+		manual := t.manual && t.hasTx()
 		fetch := a.prefs.Fetch()
 		connID := t.connID
 		schema := t.schema
@@ -574,8 +609,12 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 			}
 			ddl := false
 			if manual && !s.TxActive() {
-				if err := s.Begin(ctx); err != nil && !errors.Is(err, db.ErrNotSupported) {
-					a.post(func() { t.log(true, "BEGIN: %v", err) })
+				if err := s.Begin(ctx); err != nil {
+					// without the transaction the changes would be permanent
+					rs := &resultSet{sql: stmts[0].Text, stmtStart: stmts[0].Start, bufVer: -1, sortCol: -1, affected: -1, started: time.Now(), gen: gen,
+						err: fmt.Errorf("nothing was run, the manual transaction can't be opened: %w", err)}
+					a.post(func() { t.addResult(gen, rs) })
+					stmts = nil
 				}
 			}
 			for i, st := range stmts {
@@ -1017,16 +1056,20 @@ func (t *ConsoleTab) layoutToolbar(gtx C) D {
 			}
 			items = append(items,
 				btn(&t.scriptBtn, icRunAll, "Script", "Run every statement ("+shortcutLabel("Shift Enter")+")", pal.Text),
-				layout.Rigid(func(gtx C) D { return layout.Inset{Left: 6, Right: 6}.Layout(gtx, vsep) }),
-				layout.Rigid(func(gtx C) D {
-					sel := 0
-					if t.manual {
-						sel = 1
-					}
-					return segmented(gtx, th, t.modeBtns[:], []string{"Auto", "Manual"}, sel)
-				}),
 			)
-			if t.manual || t.txActive {
+			if t.hasTx() {
+				items = append(items,
+					layout.Rigid(func(gtx C) D { return layout.Inset{Left: 6, Right: 6}.Layout(gtx, vsep) }),
+					layout.Rigid(func(gtx C) D {
+						sel := 0
+						if t.manual {
+							sel = 1
+						}
+						return segmented(gtx, th, t.modeBtns[:], []string{"Auto", "Manual"}, sel)
+					}),
+				)
+			}
+			if t.hasTx() && t.manual || t.txActive {
 				c := pal.TextDim
 				if t.txActive {
 					c = pal.Accent

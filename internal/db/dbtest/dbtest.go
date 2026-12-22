@@ -484,6 +484,34 @@ func Run(t *testing.T, tg Target) {
 		exec(t, s, "DELETE FROM "+d.Qualified(tg.ref("customers"))+" WHERE "+d.Quote(tg.id("id"))+" = 9002")
 	})
 
+	// the confirmations of protected connections rely on DDLCommits
+	t.Run("DDLRollback", func(t *testing.T) {
+		if !caps.Transactions {
+			t.Skip("no transactions")
+		}
+		sqlOnly(t)
+		s := session(t, conn)
+		tbl := d.Qualified(tg.ref("ddl_tx"))
+		drop := func() {
+			if res, err := s.Execute(ctx, "DROP TABLE "+tbl); err == nil {
+				res.Close()
+			}
+		}
+		drop() // left by an interrupted run
+		if err := s.Begin(ctx); err != nil {
+			t.Fatal(err)
+		}
+		exec(t, s, "CREATE TABLE "+tbl+" (id INTEGER)")
+		if err := s.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := Query(ctx, s, "SELECT * FROM "+tbl)
+		if survived := err == nil; survived != caps.DDLCommits {
+			t.Errorf("table created in a rolled back transaction: exists %v (%v), DDLCommits %v", survived, err, caps.DDLCommits)
+		}
+		drop()
+	})
+
 	t.Run("ReadOnly", func(t *testing.T) {
 		if !caps.ReadOnlyTx {
 			t.Skip("no read-only sessions")

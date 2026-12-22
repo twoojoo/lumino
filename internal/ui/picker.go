@@ -271,9 +271,8 @@ type Confirm struct {
 	onAlt    func()
 	alt      widget.Clickable
 
-	// protected contexts: the user must type typeName to enable OK
-	typeName string
-	prodCtx  string
+	typeName string // to be typed to enable OK ("" = not required)
+	prodCtx  string // name of the protected connection, shown as a warning
 	typed    widget.Editor
 	focused  bool
 }
@@ -384,20 +383,24 @@ func (c *Confirm) Layout(gtx C) D {
 							return l.Layout(gtx)
 						}),
 						layout.Rigid(func(gtx C) D {
-							if c.typeName == "" {
+							if c.prodCtx == "" {
 								return D{}
 							}
 							return layout.Inset{Top: 12}.Layout(gtx, func(gtx C) D {
+								return rbg(gtx, withAlpha(pal.Err, 0x22), 6, func(gtx C) D {
+									gtx.Constraints.Min.X = gtx.Constraints.Max.X
+									return insetHV(9, 6).Layout(gtx, func(gtx C) D {
+										return iconText(gtx, th, icWarning, 12, pal.Err, "Protected connection: "+c.prodCtx)
+									})
+								})
+							})
+						}),
+						layout.Rigid(func(gtx C) D {
+							if c.typeName == "" {
+								return D{}
+							}
+							return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D {
 								return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-									layout.Rigid(func(gtx C) D {
-										return rbg(gtx, withAlpha(pal.Err, 0x22), 6, func(gtx C) D {
-											gtx.Constraints.Min.X = gtx.Constraints.Max.X
-											return insetHV(9, 6).Layout(gtx, func(gtx C) D {
-												return iconText(gtx, th, icWarning, 12, pal.Err, "Protected connection: "+c.prodCtx)
-											})
-										})
-									}),
-									layout.Rigid(layout.Spacer{Height: 10}.Layout),
 									layout.Rigid(func(gtx C) D {
 										return lbl(gtx, th, fontSans, 12, pal.Text, "Type "+c.typeName+" to confirm")
 									}),

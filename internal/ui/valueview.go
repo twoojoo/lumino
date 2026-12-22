@@ -52,7 +52,26 @@ type valuePanel struct {
 	dragging bool
 	grabX    float32
 	grabW    int
+	// flushFn applies the pending edit (set while the panel is laid out)
+	flushFn func() bool
 }
+
+// pendingEdit reports whether the panel holds an edit not applied yet.
+func (v *valuePanel) pendingEdit() bool {
+	return v.open && v.wasEditable && (v.edited || v.mode == 1 && v.jsonChanged && v.jed.Text() != v.shown)
+}
+
+// flush applies the pending edit to its cell; false when it was rejected
+// (the text stays in the panel).
+func (v *valuePanel) flush() bool {
+	if !v.pendingEdit() || v.flushFn == nil {
+		return true
+	}
+	return v.flushFn()
+}
+
+// discard drops the pending edit.
+func (v *valuePanel) discard() { v.edited, v.jsonChanged, v.r, v.c = false, false, -1, -1 }
 
 func newValuePanel(a *App) *valuePanel {
 	v := &valuePanel{app: a, r: -1, c: -1, manualCol: -1}
@@ -231,7 +250,7 @@ func modelID(g *DataGrid) uintptr {
 
 // layoutWith draws the grid with the panel on its right. get returns the
 // value of a cell; edit (nil = read-only) applies a new value.
-func (v *valuePanel) layoutWith(gtx C, g *DataGrid, get func(r, c int) (any, db.Column, bool), edit func(r, c int, text string, null bool)) D {
+func (v *valuePanel) layoutWith(gtx C, g *DataGrid, get func(r, c int) (any, db.Column, bool), edit func(r, c int, text string, null bool) bool) D {
 	if !v.open {
 		// closed (button, toggle…): an abandoned edit must not be written
 		// when the panel reopens
@@ -303,7 +322,7 @@ func (v *valuePanel) layoutResize(gtx C, size image.Point, w int) {
 	}
 }
 
-func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db.Column, bool), edit func(r, c int, text string, null bool)) D {
+func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db.Column, bool), edit func(r, c int, text string, null bool) bool) D {
 	th := v.app.th
 	sel, ok := g.Selection()
 	r, c := sel.r1, sel.c1
@@ -343,6 +362,18 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 			}
 			v.edited = false
 		}
+	}
+	v.flushFn = func() bool {
+		if edit == nil || v.r < 0 || v.dropEdit(modelID(g), g, get) {
+			v.discard()
+			return true
+		}
+		t, ok := saveText(v.r, v.c)
+		if !ok || !edit(v.r, v.c, t, false) {
+			return false
+		}
+		v.discard()
+		return true
 	}
 	for i := range v.modeBtn {
 		if v.modeBtn[i].Clicked(gtx) {
@@ -427,8 +458,7 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 		v.r = -1
 	}
 	if v.applyBtn.Clicked(gtx) && editable && v.edited {
-		if t, ok := saveText(r, c); ok {
-			edit(r, c, t, false)
+		if t, ok := saveText(r, c); ok && edit(r, c, t, false) {
 			v.edited = false
 			v.r = -1
 		}

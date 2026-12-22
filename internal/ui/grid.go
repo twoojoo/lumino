@@ -96,11 +96,15 @@ type DataGrid struct {
 	editC    int
 	editor   widget.Editor
 	editInit bool
+	// what the cell editor started from: leaving it untouched is not an edit
+	editOrig    string
+	editNull    bool
+	editTouched bool
 
 	// owner hooks (all optional)
 	OnSort        func(col int)
 	Editable      func(r, c int) bool
-	OnEdit        func(r, c int, text string)
+	OnEdit        func(r, c int, text string) bool // false: rejected, the editor stays open
 	OnSetNull     func(r, c int)
 	OnDeleteRows  func(rows []int)
 	OnContextMenu func(at image.Point)
@@ -382,18 +386,52 @@ func (g *DataGrid) beginEdit(gtx C, r, c int) bool {
 	}
 	g.editor.SetText(txt)
 	g.editor.SetCaret(len(txt), 0)
+	g.editOrig, g.editNull, g.editTouched = g.editor.Text(), v == nil, false
 	return true
 }
 
-func (g *DataGrid) commitEdit(gtx C) {
+// editChanged reports whether the open cell editor holds a new value. A
+// NULL shows as empty text: left alone it stays NULL, while typing and
+// erasing in a text cell means the empty string.
+func (g *DataGrid) editChanged() bool {
+	if !g.editing || g.editC >= len(g.cols()) {
+		return false
+	}
+	txt := g.editor.Text()
+	if g.editNull && txt == "" {
+		return g.editTouched && g.cols()[g.editC].Kind == db.KindText
+	}
+	return txt != g.editOrig
+}
+
+// applyEdit hands the open cell editor's value to the owner and closes the
+// editor. It reports false when the value was rejected: the editor stays
+// open with the text typed.
+func (g *DataGrid) applyEdit() bool {
 	if !g.editing {
-		return
+		return true
+	}
+	if g.editChanged() && g.OnEdit != nil && g.editR < g.rows() && !g.OnEdit(g.editR, g.editC, g.editor.Text()) {
+		g.editInit = true // take the keyboard back
+		return false
 	}
 	g.editing = false
-	if g.OnEdit != nil && g.editR < g.rows() && g.editC < len(g.cols()) {
-		g.OnEdit(g.editR, g.editC, g.editor.Text())
+	return true
+}
+
+// wantsEscape: Escape cancels the cell being edited.
+func (g *DataGrid) wantsEscape(gtx C) bool { return g.editing && gtx.Focused(&g.editor) }
+
+// commitEdit is applyEdit giving the keyboard back to the grid.
+func (g *DataGrid) commitEdit(gtx C) bool {
+	if !g.editing {
+		return true
+	}
+	if !g.applyEdit() {
+		return false
 	}
 	gtx.Execute(key.FocusCmd{Tag: &g.tag})
+	return true
 }
 
 func (g *DataGrid) cancelEdit(gtx C) {
@@ -793,8 +831,8 @@ func (g *DataGrid) onPointer(gtx C, e pointer.Event) {
 		g.scrollX += int(dx)
 	case pointer.Press:
 		gtx.Execute(key.FocusCmd{Tag: &g.tag})
-		if g.editing {
-			g.commitEdit(gtx)
+		if !g.commitEdit(gtx) {
+			return
 		}
 		// scrollbars
 		if e.Position.X >= float32(g.viewW-gtx.Dp(10)) && int(e.Position.Y) > g.headerH {
@@ -940,10 +978,14 @@ func (g *DataGrid) layoutEditor(gtx C, th *material.Theme) {
 		if !ok {
 			break
 		}
-		if _, ok := ev.(widget.SubmitEvent); ok {
-			g.commitEdit(gtx)
-			g.onKey(gtx, key.Event{Name: key.NameDownArrow})
-			return
+		switch ev.(type) {
+		case widget.ChangeEvent:
+			g.editTouched = true
+		case widget.SubmitEvent:
+			if g.commitEdit(gtx) {
+				g.onKey(gtx, key.Event{Name: key.NameDownArrow})
+				return
+			}
 		}
 	}
 	for {
@@ -956,9 +998,10 @@ func (g *DataGrid) layoutEditor(gtx C, th *material.Theme) {
 				g.cancelEdit(gtx)
 				return
 			}
-			g.commitEdit(gtx)
-			g.onKey(gtx, e)
-			return
+			if g.commitEdit(gtx) {
+				g.onKey(gtx, e)
+				return
+			}
 		}
 	}
 	st := op.Offset(image.Pt(x, y)).Push(gtx.Ops)

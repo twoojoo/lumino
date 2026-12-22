@@ -318,7 +318,8 @@ type ExportDialog struct {
 // enables re-running the browse query.
 func newExportDialog(a *App, connID string, rs *resultSet, table *db.ObjectRef) *ExportDialog {
 	cs := a.connState(connID)
-	d := &ExportDialog{app: a, connID: connID, rs: rs, fmtBtns: make([]widget.Clickable, len(exportFormats)), formats: exportFormatsFor(cs.language())}
+	d := &ExportDialog{app: a, connID: connID, rs: rs, formats: exportFormatsFor(cs.language())}
+	d.fmtBtns = make([]widget.Clickable, len(d.formats)) // document databases have more formats
 	d.ref = db.ObjectRef{Name: "exported"}
 	if table != nil {
 		d.ref = *table
@@ -560,7 +561,20 @@ func (d *ExportDialog) Layout(gtx C) D {
 	return d.d.layout(gtx, th, 560, icExport, "Export", func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Format") }),
-			layout.Rigid(func(gtx C) D { return segmented(gtx, th, d.fmtBtns, labels, d.format) }),
+			layout.Rigid(func(gtx C) D {
+				n := len(exportFormats)
+				return segmented(gtx, th, d.fmtBtns[:n], labels[:n], d.format)
+			}),
+			layout.Rigid(func(gtx C) D {
+				// the formats of whole documents: one row doesn't fit them all
+				n := len(exportFormats)
+				if len(labels) == n {
+					return D{}
+				}
+				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
+					return segmented(gtx, th, d.fmtBtns[n:], labels[n:], d.format-n)
+				})
+			}),
 			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Rows") }),
 			layout.Rigid(func(gtx C) D {
 				allLabel := "All rows (runs the query again)"
