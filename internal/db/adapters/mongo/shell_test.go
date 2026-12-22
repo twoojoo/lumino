@@ -219,6 +219,22 @@ func TestLanguage(t *testing.T) {
 	if got := l.EqualsFilter("x", nil, db.KindText); got != "{x: null}" {
 		t.Errorf("equals null: %s", got)
 	}
+	for _, c := range [][3]string{
+		{"", "{a: 1}", "{a: 1}"},
+		{"{}", "{a: 1}", "{a: 1}"},
+		{"{b: {$gt: 2}}", "{a: 1}", "{b: {$gt: 2}, a: 1}"},
+		{" {b: 2,} ", "{a: 1}", "{b: 2, a: 1}"},
+		{"{a: 1, b: 2}", "{a: 1}", "{a: 1, b: 2}"},
+		{"{a: {$gt: 0}}", "{a: 1}", "{$and: [{a: {$gt: 0}}, {a: 1}]}"},
+		{"{$or: [{b: 1}, {b: 2}]}", "{a: 1}", "{$or: [{b: 1}, {b: 2}], a: 1}"},
+		{"{b: ", "{a: 1}", "{a: 1}"},
+		{`{b: "}"}`, "{a: 1}", `{b: "}", a: 1}`},
+	} {
+		got := l.AndFilter(c[0], c[1])
+		if got != c[2] || l.ValidateFilter(got) != nil {
+			t.Errorf("%q and %q: %q (%v), want %q", c[0], c[1], got, l.ValidateFilter(got), c[2])
+		}
+	}
 	if s, verb, ok := l.DropStatement(ref, true); !ok || s != "db.orders.deleteMany({})" || verb == "" {
 		t.Errorf("truncate %q", s)
 	}

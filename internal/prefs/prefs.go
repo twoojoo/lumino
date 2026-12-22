@@ -34,6 +34,14 @@ type TabState struct {
 	Catalog string       `json:"catalog,omitempty"` // console catalog (Trino)
 	Ref     db.ObjectRef `json:"ref,omitempty"`     // table tab
 	Manual  bool         `json:"manual,omitempty"`
+	// table tab: view (data | structure | ddl) and browse query
+	View       string `json:"view,omitempty"`
+	Filter     string `json:"filter,omitempty"`
+	Projection string `json:"projection,omitempty"` // document databases
+	SortText   string `json:"sortText,omitempty"`   // document databases
+	Limit      string `json:"limit,omitempty"`      // document databases
+	SortField  string `json:"sortField,omitempty"`  // column header clicked
+	SortDesc   bool   `json:"sortDesc,omitempty"`
 }
 
 // Prefs is the persisted state.

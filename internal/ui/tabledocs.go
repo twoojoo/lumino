@@ -72,6 +72,8 @@ func (t *TableTab) docEditBlocked() string {
 		return "save or revert the pending grid changes first"
 	case t.saving:
 		return "a save is running"
+	case t.running:
+		return "the documents are loading"
 	}
 	return ""
 }
@@ -179,8 +181,13 @@ func (t *TableTab) docMenu(r int, path string, n db.DocNode) []*menuItem {
 	if path != "" && n.Lit != "" {
 		lit, kind := n.Lit, n.Kind
 		items = append(items, &menuItem{icon: icFilter, label: "Filter by this value", action: func() {
-			t.refresh(func() { t.where.SetText(oneLine(dl.EqualsFilter(path, db.Raw(lit), kind))) })
+			t.filterBy(dl.EqualsFilter(path, db.Raw(lit), kind), false)
 		}})
+		if strings.TrimSpace(t.where.Text()) != "" {
+			items = append(items, &menuItem{icon: icFilter, label: "Filter by this value only", action: func() {
+				t.filterBy(dl.EqualsFilter(path, db.Raw(lit), kind), true)
+			}})
+		}
 	}
 	if t.readOnlyReason() != "" {
 		return items

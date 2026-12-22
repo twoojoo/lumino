@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 
 	"github.com/twoojoo/lumino/internal/db"
@@ -75,6 +76,15 @@ INSERT INTO docs VALUES (1, '{"a":1,"b":[1,2]}', 'plain'), (2, 'not json', 'x');
 	h.settle(100 * time.Millisecond)
 	if got := tt.data.Value(0, 1); got != `{"a":2,"b":[]}` {
 		t.Fatalf("invalid JSON applied: %#v", got)
+	}
+	// … nor lost: the panel stays on its cell until it is fixed or dropped
+	if s, _ := tt.grid.Selection(); s.r1 != 0 || s.c1 != 1 || v.jed.Text() != `{"a": ` {
+		t.Fatalf("invalid JSON lost: cell %d,%d text %q", s.r1, s.c1, v.jed.Text())
+	}
+	h.r.Source().Execute(key.FocusCmd{Tag: v.jed})
+	h.press(key.NameEscape)
+	if v.edited || !strings.Contains(v.jed.Text(), `"b": []`) {
+		t.Fatalf("Escape left %q", v.jed.Text())
 	}
 
 	// a JSON column holding text: shown as stored, flagged, not editable as JSON

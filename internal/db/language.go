@@ -92,6 +92,8 @@ type Language interface {
 	// EqualsFilter is the filter matching rows where field equals v (nil =
 	// NULL).
 	EqualsFilter(field string, v any, k Kind) string
+	// AndFilter narrows filter with cond (an EqualsFilter condition).
+	AndFilter(filter, cond string) string
 	// FilterHint is the placeholder of the filter field.
 	FilterHint() string
 	// FilterLabel names the filter field ("WHERE", "Filter").

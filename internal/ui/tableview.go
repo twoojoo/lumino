@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/widget"
 
 	"github.com/twoojoo/lumino/internal/db"
@@ -276,6 +278,8 @@ type TableTab struct {
 	info    *db.TableInfo
 	infoErr error
 	infoGen int  // connection generation infoErr belongs to
+	infoSeq int  // describe in flight: results of older ones are dropped
+	wantRun bool // the browse query waits for the description
 	connErr bool // loadErr comes from a failed connection attempt
 	loading bool
 
@@ -298,8 +302,12 @@ type TableTab struct {
 	docs                  *docView
 	insDocBtn, editDocBtn widget.Clickable
 	order                 []db.SortKey // sort of the browse query
-	sortCol               int
+	sortField             string       // column header the rows are sorted by ("" = default order)
+	sortCol               int          // its column in data (-1 = none)
 	sortDsc               bool
+	runStart              time.Time
+	cancelRun             context.CancelFunc // browse query of the session (kept while its cursor is open)
+	stopBtn, structReload widget.Clickable
 	query                 string
 	running               bool
 	loadErr               error
@@ -324,9 +332,6 @@ type TableTab struct {
 
 func newTableTab(a *App, st prefs.TabState) *TableTab {
 	t := &TableTab{a: a, connID: st.ConnID, ref: st.Ref, view: "data", sortCol: -1}
-	if !t.ref.Type.Relation() {
-		t.view = "ddl"
-	}
 	fields := t.fieldNames
 	for _, ed := range []**CodeEditor{&t.where, &t.proj, &t.sortEd} {
 		e := newCodeEditor(a, "")
@@ -337,6 +342,18 @@ func newTableTab(a *App, st prefs.TabState) *TableTab {
 	}
 	t.proj.Hint, t.sortEd.Hint = "{name: 1, _id: 0}", "{created: -1}"
 	t.limit.SingleLine, t.limit.Submit = true, true
+	t.where.SetText(st.Filter)
+	t.proj.SetText(st.Projection)
+	t.sortEd.SetText(st.SortText)
+	t.limit.SetText(st.Limit)
+	t.sortField, t.sortDsc = st.SortField, st.SortDesc
+	switch st.View {
+	case "structure", "ddl":
+		t.view = st.View
+	}
+	if !t.ref.Type.Relation() {
+		t.view = "ddl"
+	}
 	t.docs = newDocView(a)
 	t.docs.Menu = t.docMenu
 	t.docs.OnActivate = t.editDocument
@@ -397,23 +414,59 @@ func (t *TableTab) StatusInfo() string {
 }
 
 func (t *TableTab) State() prefs.TabState {
-	return prefs.TabState{Kind: "table", ConnID: t.connID, Ref: t.ref}
+	st := prefs.TabState{Kind: "table", ConnID: t.connID, Ref: t.ref, Filter: t.where.Text(), Projection: t.proj.Text(),
+		SortText: t.sortEd.Text(), Limit: t.limit.Text(), SortField: t.sortField, SortDesc: t.sortDsc}
+	// the other views read the data to analyze it: only on request
+	if t.view == "structure" || t.view == "ddl" {
+		st.View = t.view
+	}
+	return st
 }
 
-func (t *TableTab) Disconnected() {
-	t.gen++ // results of loads in flight are dropped (and their cursors closed)
-	if s := t.sess; s != nil {
-		t.sess = nil
-		go s.Close() // stops a running statement first
+// dropSession closes the session, stopping what runs on it, and drops the
+// results in flight.
+func (t *TableTab) dropSession() {
+	t.gen++
+	s, cancel := t.sess, t.cancelRun
+	t.sess, t.cancelRun = nil, nil
+	if s != nil {
+		go func() {
+			s.Cancel() // on the server too
+			if cancel != nil {
+				cancel() // when it had not started yet
+			}
+			s.Close()
+		}()
+	} else if cancel != nil {
+		cancel()
 	}
 	if t.data != nil {
 		t.data.rs.detach()
 	}
-	if t.running && t.data == nil {
-		// don't reconnect by itself from Layout: Reload does
+}
+
+// errStopped replaces the rows of a load stopped by the user: the ones
+// shown before don't match the filter and the sort any more.
+var errStopped = errors.New("press F5 to load the rows")
+
+// stop cancels the load in progress.
+func (t *TableTab) stop() {
+	if !t.running && !t.wantRun {
+		return
+	}
+	t.dropSession()
+	t.running, t.wantRun, t.loadErr = false, false, errStopped
+	t.a.flash("Loading stopped", false)
+}
+
+func (t *TableTab) Disconnected() {
+	t.dropSession()
+	if t.running || t.wantRun {
+		// don't reconnect by itself from Layout: Reload does. Rows loaded
+		// before may not match the filter
 		t.loadErr = errors.New("disconnected")
 	}
-	t.running, t.count = false, ""
+	t.running, t.wantRun, t.count = false, false, ""
 }
 
 func (t *TableTab) Dispose() {
@@ -443,24 +496,74 @@ func (t *TableTab) ensureInfo() {
 		return
 	}
 	t.loading = true
+	t.infoSeq++
+	seq := t.infoSeq
 	t.a.connectOr(t.connID, func(cs *connState) {
+		if seq != t.infoSeq {
+			return
+		}
 		cs.loadTable(t.ref, func(info *db.TableInfo, err error) {
+			if seq != t.infoSeq {
+				return // forgotten meanwhile
+			}
 			t.loading = false
 			t.info, t.infoErr, t.infoGen = info, err, cs.gen
 			if info != nil {
 				t.fillStructure()
 			}
+			if t.wantRun {
+				t.reload()
+			}
 		})
 	}, func(err error) {
+		if seq != t.infoSeq {
+			return
+		}
 		t.loading, t.infoErr, t.infoGen = false, err, t.cs().gen
-		if t.data == nil && !t.running && t.loadErr == nil {
+		if (t.data == nil || t.wantRun) && !t.running && t.loadErr == nil {
 			t.loadErr, t.connErr = err, true // don't connect again for the rows
 		}
+		t.wantRun = false
 	})
 }
 
+// forgetInfo drops the description and what is derived from it; the views
+// load them again.
+func (t *TableTab) forgetInfo() {
+	ref := t.ref
+	ref.Signature = "" // the key of the cache
+	delete(t.cs().tables, ref)
+	t.infoSeq++
+	t.loading = false
+	t.info, t.infoErr, t.connErr = nil, nil, false
+	t.ddlState = 0
+	t.ddlGen++
+	t.statsV.loaded = false
+}
+
+// refreshAll is refresh reading the structure again too.
+func (t *TableTab) refreshAll() {
+	t.refresh(func() {
+		t.forgetInfo()
+		t.wantRun = t.ref.Type.Relation() // columns first: the query depends on them
+	})
+}
+
+// filterBy narrows the filter with cond, or replaces it.
+func (t *TableTab) filterBy(cond string, only bool) {
+	f := cond
+	if !only {
+		f = t.cs().language().AndFilter(t.where.Text(), cond)
+	}
+	t.refresh(func() { t.where.SetText(oneLine(f)) })
+}
+
+// settled reports whether the rows on screen are the current ones: edits
+// made while others load would be lost.
+func (t *TableTab) settled() bool { return !t.running && !t.wantRun && t.loadErr == nil }
+
 func (t *TableTab) editable(r, c int) bool {
-	if t.data == nil || t.info == nil || t.saving || !t.ref.Type.Writable() || r < 0 || r >= t.data.Rows() || c < 0 || c >= len(t.data.rs.cols) || t.a.connReadOnly(t.connID) {
+	if t.data == nil || t.info == nil || t.saving || !t.settled() || !t.ref.Type.Writable() || r < 0 || r >= t.data.Rows() || c < 0 || c >= len(t.data.rs.cols) || t.a.connReadOnly(t.connID) {
 		return false
 	}
 	caps := t.cs().caps()
@@ -545,15 +648,19 @@ func (t *TableTab) withSession(then func(db.Session), failed func(error)) {
 // refresh reloads the data after change (filter edits…), asking first
 // when unsaved edits would be discarded.
 func (t *TableTab) refresh(change func()) {
+	if t.saving {
+		t.a.flash("A save is running: reload when it ends", true)
+		return
+	}
 	if !t.flushEdits() {
 		return
 	}
 	do := func() {
+		t.revert()
+		t.loadErr, t.infoErr, t.connErr = nil, nil, false
 		if change != nil {
 			change()
 		}
-		t.revert()
-		t.loadErr, t.infoErr, t.connErr = nil, nil, false
 		t.reload()
 	}
 	if t.data == nil || t.data.pending() == 0 {
@@ -565,19 +672,27 @@ func (t *TableTab) refresh(change func()) {
 	t.a.overlay = c
 }
 
-// reload runs the browse query.
+// reload runs the browse query, in place of the one running if any.
 func (t *TableTab) reload() {
 	if t.running {
-		return
+		t.dropSession()
+		t.running = false
 	}
 	a := t.a
+	if _, doc := t.cs().docLanguage(); t.sortField != "" && t.info != nil && !doc {
+		if _, ok := t.info.Column(t.sortField); !ok {
+			t.sortField = "" // dropped or renamed
+		}
+	}
 	// default order: the primary key (needs the table description), where
 	// the language can sort browse results (not CQL)
-	pkOrder := t.sortCol < 0 && t.ref.Type.Writable() && a.prefs.OrderByPrimaryKey() && t.cs().language().SortUnsupported() == ""
-	if pkOrder && t.info == nil && t.infoErr == nil {
-		t.ensureInfo() // Layout calls reload again once it is loaded
+	pkOrder := t.sortField == "" && t.ref.Type.Writable() && a.prefs.OrderByPrimaryKey() && t.cs().language().SortUnsupported() == ""
+	if (pkOrder || t.wantRun) && t.info == nil && t.infoErr == nil {
+		t.runStart, t.wantRun = time.Now(), true
+		t.ensureInfo() // calls reload again once it is loaded
 		return
 	}
+	t.wantRun = false
 	t.order = nil
 	bq := db.BrowseQuery{Filter: t.where.Text()}
 	dl, isDoc := t.cs().language().(db.DocumentLanguage)
@@ -599,8 +714,8 @@ func (t *TableTab) reload() {
 		}
 		typedSort = ks
 	}
-	if t.sortCol >= 0 && t.data != nil && t.sortCol < len(t.data.rs.cols) {
-		t.order = []db.SortKey{{Field: t.data.rs.cols[t.sortCol].Name, Desc: t.sortDsc}}
+	if t.sortField != "" {
+		t.order = []db.SortKey{{Field: t.sortField, Desc: t.sortDsc}}
 	} else if len(typedSort) > 0 {
 		t.order = typedSort
 	} else if pkOrder && t.info != nil {
@@ -609,6 +724,7 @@ func (t *TableTab) reload() {
 		}
 	}
 	t.running, t.loadErr, t.count = true, nil, ""
+	t.runStart = time.Now()
 	t.gen++
 	gen := t.gen
 	if err := t.checkWhere(strings.TrimSpace(t.where.Text())); err != nil {
@@ -616,6 +732,9 @@ func (t *TableTab) reload() {
 		return
 	}
 	t.withSession(func(s db.Session) {
+		if gen != t.gen {
+			return // stopped or replaced while connecting
+		}
 		bq.Sort = t.order
 		if t.info != nil {
 			bq.Columns = t.info.Columns
@@ -627,14 +746,20 @@ func (t *TableTab) reload() {
 		}
 		t.query = q
 		fetch := a.prefs.Fetch()
+		ctx, cancel := context.WithCancel(context.Background())
+		prev := t.cancelRun
+		t.cancelRun = cancel
 		go func() {
 			start := time.Now()
 			rs := &resultSet{sql: q, sortCol: -1, affected: -1, started: start, isQuery: true}
-			res, err := s.Execute(context.Background(), q)
+			res, err := s.Execute(ctx, q)
+			if prev != nil {
+				prev() // only now: Execute closed its cursor
+			}
 			if err == nil {
 				rs.cols = res.Columns()
 				vectorKinds(rs.cols, t.info)
-				rs.rows, rs.more, err = res.Fetch(context.Background(), fetch)
+				rs.rows, rs.more, err = res.Fetch(ctx, fetch)
 				rs.docs = docsOf(res, len(rs.rows))
 				rs.growColumns(res.Columns())
 				if rs.more {
@@ -658,6 +783,7 @@ func (t *TableTab) reload() {
 					t.data.rs.closeCursor()
 				}
 				t.data = newTableData(rs)
+				t.sortCol = slices.IndexFunc(rs.cols, func(c db.Column) bool { return t.sortField != "" && c.Name == t.sortField })
 				t.docs.reset()
 				t.grid.SetModel(t.data)
 				t.grid.SortCol, t.grid.SortDesc = t.sortCol, t.sortDsc
@@ -696,6 +822,10 @@ func (t *TableTab) sortBy(c int) {
 	default:
 		t.sortCol = -1
 	}
+	t.sortField = ""
+	if t.sortCol >= 0 {
+		t.sortField = t.data.rs.cols[t.sortCol].Name
+	}
 	t.reload() // builds the ORDER BY
 }
 
@@ -730,7 +860,7 @@ func (t *TableTab) setText(r, c int, s string, null bool) bool {
 	}
 	v, err := db.ParseValue(s, kind)
 	if err != nil {
-		t.a.flash(col.Name+": "+err.Error(), true)
+		t.a.flash(col.Name+": "+err.Error()+" (Esc restores the value)", true)
 		return false
 	}
 	t.data.set(r, c, v)
@@ -755,7 +885,7 @@ func (t *TableTab) revert() {
 }
 
 func (t *TableTab) addRow() {
-	if t.data == nil || t.saving || !t.cs().caps().Insert || t.readOnlyReason() == "views are read-only" || t.a.connReadOnly(t.connID) {
+	if t.data == nil || t.saving || !t.settled() || !t.cs().caps().Insert || t.readOnlyReason() == "views are read-only" || t.a.connReadOnly(t.connID) {
 		t.a.flash("Rows can't be added here", true)
 		return
 	}
@@ -769,8 +899,12 @@ func (t *TableTab) addRow() {
 }
 
 func (t *TableTab) deleteRows(rows []int) {
-	if t.data == nil || t.saving || t.readOnlyReason() != "" || !t.cs().caps().Delete {
-		t.a.flash("Rows can't be deleted: "+t.readOnlyReason(), true)
+	if t.data == nil || t.saving || !t.settled() || t.readOnlyReason() != "" || !t.cs().caps().Delete {
+		why := t.readOnlyReason()
+		if why == "" {
+			why = "not now"
+		}
+		t.a.flash("Rows can't be deleted: "+why, true)
 		return
 	}
 	if !t.flushEdits() {
@@ -841,10 +975,13 @@ func (t *TableTab) apply(changes []db.Change) {
 						// no transactions: what was applied must not be
 						// applied again
 						t.data.dropApplied(len(applied))
-						a.flash(fmt.Sprintf("%s: %d of %d change(s) were applied before the error (reload to see them): %v", desc, len(applied), len(changes), err), true)
+						a.flash(fmt.Sprintf("%d of %d change(s) saved to %s before an error", len(applied), len(changes), ref.Name), true)
+						a.pushOverlay(newErrorDialog(a, "Changes partly saved", fmt.Sprintf("%s: %d of %d change(s) were applied before the error (reload to see them).\n\n%v",
+							desc, len(applied), len(changes), err)))
 						return
 					}
 					a.flash(fmt.Sprintf("%s failed: %v", desc, err), true)
+					a.pushOverlay(newErrorDialog(a, "Changes not saved", fmt.Sprintf("%s failed.\n\n%v", desc, err)))
 					return
 				}
 				a.flash(desc+" — done", false)
@@ -858,6 +995,7 @@ func (t *TableTab) apply(changes []db.Change) {
 	}, func(err error) {
 		t.saving = false
 		a.flash("Save: "+err.Error(), true)
+		a.pushOverlay(newErrorDialog(a, "Changes not saved", err.Error()))
 	})
 }
 
@@ -980,7 +1118,7 @@ func (t *TableTab) Layout(gtx C) D {
 	}
 	switch t.view {
 	case "data":
-		if t.data == nil && !t.running && t.loadErr == nil {
+		if t.data == nil && !t.running && !t.wantRun && t.loadErr == nil {
 			t.reload()
 		}
 	case "ddl":
@@ -1059,8 +1197,18 @@ func (t *TableTab) layoutData(gtx C) D {
 	}
 	docs := isDoc && t.data != nil && t.data.rs.hasDocs()
 	if t.refreshBtn.Clicked(gtx) {
-		t.refresh(nil)
+		t.refreshAll()
 	}
+	if t.stopBtn.Clicked(gtx) {
+		t.stop()
+	}
+	// quick loads show nothing: no flicker
+	busy, elapsed := t.running || t.wantRun, gtx.Now.Sub(t.runStart)
+	slow := busy && elapsed > 300*time.Millisecond
+	if busy {
+		gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(100 * time.Millisecond)})
+	}
+	progress := "Loading… " + fmtDur(elapsed.Round(100*time.Millisecond)) + "  (Esc to stop)"
 	if t.clearWhere.Clicked(gtx) {
 		t.refresh(func() { t.where.SetText("") })
 	}
@@ -1090,7 +1238,7 @@ func (t *TableTab) layoutData(gtx C) D {
 		a.overlay = newExportDialog(a, t.connID, t.data.rs, &ref)
 	}
 	if t.valueBtn.Clicked(gtx) {
-		t.value.open = !t.value.open
+		t.value.toggle()
 	}
 	pending := 0
 	if t.data != nil {
@@ -1113,7 +1261,12 @@ func (t *TableTab) layoutData(gtx C) D {
 						return iconOnly(gtx, &t.clearWhere, icClear, 15)
 					}),
 					layout.Rigid(layout.Spacer{Width: 6}.Layout),
-					layout.Rigid(func(gtx C) D { return iconOnly(gtx, &t.refreshBtn, icRefresh, 17) }),
+					layout.Rigid(func(gtx C) D {
+						if slow {
+							return iconOnly(gtx, &t.stopBtn, icStop, 17)
+						}
+						return iconOnly(gtx, &t.refreshBtn, icRefresh, 17)
+					}),
 					layout.Rigid(func(gtx C) D { return layout.Inset{Left: 6, Right: 6}.Layout(gtx, vsep) }),
 					layout.Rigid(func(gtx C) D {
 						if ro != "" {
@@ -1195,6 +1348,10 @@ func (t *TableTab) layoutData(gtx C) D {
 		layout.Rigid(func(gtx C) D { return hline(gtx, pal.Border) }),
 		layout.Flexed(1, func(gtx C) D {
 			switch {
+			case t.loadErr == errStopped:
+				return inset(16).Layout(gtx, func(gtx C) D {
+					return iconText(gtx, th, icStop, 13, pal.Warn, "Loading stopped: "+errStopped.Error())
+				})
 			case t.loadErr != nil:
 				return inset(16).Layout(gtx, func(gtx C) D {
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -1206,7 +1363,12 @@ func (t *TableTab) layoutData(gtx C) D {
 					)
 				})
 			case t.data == nil:
-				return layout.Center.Layout(gtx, func(gtx C) D { return lbl(gtx, th, fontSans, 12.5, pal.TextDim, "Loading…") })
+				return layout.Center.Layout(gtx, func(gtx C) D {
+					if !slow {
+						return lbl(gtx, th, fontSans, 12.5, pal.TextDim, "Loading…")
+					}
+					return lbl(gtx, th, fontSans, 12.5, pal.Text, progress)
+				})
 			case docs && t.mode != viewTable:
 				return t.docs.Layout(gtx, t.data.rs, lang, t.mode)
 			}
@@ -1224,6 +1386,9 @@ func (t *TableTab) layoutData(gtx C) D {
 			return bg(gtx, pal.Header, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.Inset{Left: 10, Right: 10, Top: 3, Bottom: 3}.Layout(gtx, func(gtx C) D {
+					if slow {
+						return lbl(gtx, th, fontMono, 11, pal.Warn, progress)
+					}
 					return lbl(gtx, th, fontMono, 11, pal.TextDim, t.query+"   ·   "+t.data.rs.summary())
 				})
 			})
@@ -1261,12 +1426,12 @@ func (t *TableTab) gridMenu(at image.Point) {
 			}},
 		)
 	}
-	items = append(items, &menuItem{icon: icFilter, label: "Filter by this value", action: func() {
-		col := t.data.rs.cols[sel.c1]
-		v := t.data.Value(sel.r1, sel.c1)
-		cond := oneLine(t.cs().language().EqualsFilter(col.Name, v, col.Kind))
-		t.refresh(func() { t.where.SetText(cond) })
-	}})
+	col, v := t.data.rs.cols[sel.c1], t.data.Value(sel.r1, sel.c1)
+	cond := t.cs().language().EqualsFilter(col.Name, v, col.Kind)
+	items = append(items, &menuItem{icon: icFilter, label: "Filter by this value", action: func() { t.filterBy(cond, false) }})
+	if strings.TrimSpace(t.where.Text()) != "" {
+		items = append(items, &menuItem{icon: icFilter, label: "Filter by this value only", action: func() { t.filterBy(cond, true) }})
+	}
 	a.overlay = &ContextMenu{app: a, at: at, items: items, sel: -1}
 }
 
@@ -1342,10 +1507,20 @@ func oneLineSQL(s string) string {
 
 func (t *TableTab) layoutStructure(gtx C) D {
 	th := t.a.th
+	if t.structReload.Clicked(gtx) {
+		t.refreshAll()
+	}
+	reload := func(gtx C) D {
+		return pillButton(gtx, th, &t.structReload, icRefresh, "Reload", pal.Text, colorNRGBA{})
+	}
 	if t.info == nil {
 		return layout.Center.Layout(gtx, func(gtx C) D {
 			if t.infoErr != nil {
-				return lbl(gtx, th, fontSans, 12.5, pal.Err, t.infoErr.Error())
+				return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 12.5, pal.Err, t.infoErr.Error()) }),
+					layout.Rigid(layout.Spacer{Height: 8}.Layout),
+					layout.Rigid(reload),
+				)
 			}
 			return lbl(gtx, th, fontSans, 12.5, pal.TextDim, "Loading structure…")
 		})
@@ -1370,6 +1545,7 @@ func (t *TableTab) layoutStructure(gtx C) D {
 					layout.Rigid(func(gtx C) D { return segmented(gtx, th, t.structBtns[:], labels, t.structTab) }),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }),
 					layout.Rigid(t.structureTools),
+					layout.Rigid(reload),
 				)
 			})
 		}),
