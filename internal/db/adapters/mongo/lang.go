@@ -584,6 +584,37 @@ func (l *language) EqualsFilter(field string, v any, k db.Kind) string {
 	return shellLit(bson.D{{Key: field, Value: bv}})
 }
 
+// AndFilter adds the fields of cond to the filter document, or joins the
+// two with $and when a field is already there. A filter that doesn't parse
+// is replaced.
+func (*language) AndFilter(filter, cond string) string {
+	f, err := parseDocument(filter)
+	c, cerr := parseDocument(cond)
+	if err != nil || cerr != nil || len(f) == 0 {
+		return cond
+	}
+	filter = strings.TrimSpace(filter)
+	clash := false
+	for _, x := range c {
+		for _, y := range f {
+			if x.Key == y.Key {
+				if shellLit(x.Value) == shellLit(y.Value) {
+					return filter // already there
+				}
+				clash = true
+			}
+		}
+	}
+	if i, j := strings.IndexByte(filter, '{'), strings.LastIndexByte(filter, '}'); !clash && i == 0 && j == len(filter)-1 {
+		body := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(filter[1:j]), ","))
+		out := "{" + body + ", " + strings.TrimPrefix(cond, "{")
+		if d, err := parseDocument(out); err == nil && len(d) == len(f)+len(c) {
+			return out
+		}
+	}
+	return "{$and: [" + filter + ", " + cond + "]}"
+}
+
 func (*language) FilterHint() string {
 	return "filter, e.g. {status: \"A\", qty: {$lt: 30}}  (Enter to apply)"
 }

@@ -269,9 +269,7 @@ func (t *TableTab) structureTools(gtx C) D {
 
 // afterSchemaChange reloads the structure and the DDL.
 func (t *TableTab) afterSchemaChange() {
-	cs := t.cs()
-	delete(cs.tables, t.ref)
-	t.info, t.ddlState = nil, 0
+	t.forgetInfo()
 	t.ensureInfo()
 }
 

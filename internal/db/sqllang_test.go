@@ -132,3 +132,33 @@ func TestApplyDispatch(t *testing.T) {
 		t.Fatal("collection type")
 	}
 }
+
+func TestSQLLanguageAndFilter(t *testing.T) {
+	l := pgLang()
+	for _, c := range [][3]string{
+		{"", "a = 1", "a = 1"},
+		{"  ", "a = 1", "a = 1"},
+		{"b > 2", "a = 1", "b > 2 AND a = 1"},
+		{"b > 2;", "a = 1", "b > 2 AND a = 1"},
+		{"b = 1 OR b = 2", "a = 1", "(b = 1 OR b = 2) AND a = 1"},
+		{"b = 1 or b = 2", "a = 1", "(b = 1 or b = 2) AND a = 1"},
+		{"(b = 1 OR b = 2)", "a = 1", "(b = 1 OR b = 2) AND a = 1"},
+		{"(b = 1) OR (b = 2)", "a = 1", "((b = 1) OR (b = 2)) AND a = 1"},
+		{"b = 'x OR y'", "a = 1", "b = 'x OR y' AND a = 1"},
+		{`"or" = 1`, "a = 1", `"or" = 1 AND a = 1`},
+		{"b > 2 -- note", "a = 1", "b > 2 AND a = 1"},
+		{"-- note", "a = 1", "a = 1"},
+		{"a = 1", "a = 1", "a = 1"},
+		{"b > 2 AND a = 1", "a = 1", "b > 2 AND a = 1"},
+		{"a = 1 AND b > 2", "a = 1", "a = 1 AND b > 2"},
+		{"c = 2 OR b > 2 AND a = 1", "a = 1", "(c = 2 OR b > 2 AND a = 1) AND a = 1"},
+	} {
+		got := l.AndFilter(c[0], c[1])
+		if got != c[2] {
+			t.Errorf("%q and %q: %q, want %q", c[0], c[1], got, c[2])
+		}
+		if err := l.ValidateFilter(got); err != nil {
+			t.Errorf("%q: %v", got, err)
+		}
+	}
+}

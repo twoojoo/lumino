@@ -135,6 +135,42 @@ func (l *SQLLanguage) EqualsFilter(field string, v any, k Kind) string {
 	return l.D.Quote(field) + " = " + l.D.Literal(v, k)
 }
 
+// AndFilter appends cond. The filter gets parentheses only when it has an
+// operator binding less than AND (CQL has neither those nor parentheses).
+func (l *SQLLanguage) AndFilter(filter, cond string) string {
+	var b strings.Builder
+	depth, loose := 0, false
+	for _, t := range sqlx.Tokens(filter, l.D.Lex()) {
+		s := filter[t.Start:t.End]
+		switch t.Kind {
+		case sqlx.TComment: // a line comment would swallow what follows
+			b.WriteByte(' ')
+			continue
+		case sqlx.TString, sqlx.TQuotedIdent:
+		default:
+			switch {
+			case s == "(":
+				depth++
+			case s == ")":
+				depth--
+			case depth == 0 && (strings.EqualFold(s, "OR") || strings.EqualFold(s, "XOR") || strings.ContainsAny(s, "|?")):
+				loose = true
+			}
+		}
+		b.WriteString(s)
+	}
+	f := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(b.String()), ";"))
+	switch {
+	case f == "":
+		return cond
+	case loose:
+		f = "(" + f + ")"
+	case f == cond || strings.HasSuffix(f, " AND "+cond) || strings.HasPrefix(f, cond+" AND "):
+		return f
+	}
+	return f + " AND " + cond
+}
+
 func (l *SQLLanguage) FilterHint() string {
 	return "filter, e.g. id > 10 AND name LIKE 'a%'  (Enter to apply)"
 }

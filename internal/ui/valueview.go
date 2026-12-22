@@ -12,6 +12,7 @@ import (
 	"unsafe"
 
 	"gioui.org/io/event"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
@@ -68,6 +69,22 @@ func (v *valuePanel) flush() bool {
 		return true
 	}
 	return v.flushFn()
+}
+
+// toggle opens or closes the panel. Closing keeps the edit as a pending
+// change; an invalid one keeps the panel open (Escape drops it).
+func (v *valuePanel) toggle() {
+	if v.open && !v.flush() {
+		return
+	}
+	v.open = !v.open
+	v.edited = false
+}
+
+// wantsEscape: Escape restores the value of an edited cell.
+func (v *valuePanel) wantsEscape(gtx C) bool {
+	return v.open && v.edited && v.wasEditable &&
+		(v.mode != 1 && gtx.Focused(&v.ed) || v.mode == 1 && gtx.Focused(v.jed) && !v.jed.wantsEscape(gtx))
 }
 
 // discard drops the pending edit.
@@ -331,8 +348,7 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 	}
 	val, col, has := get(r, c)
 	if v.closeBtn.Clicked(gtx) {
-		v.open = false
-		v.edited = false
+		v.toggle()
 	}
 	model := modelID(g)
 	if v.edited && v.r >= 0 && v.dropEdit(model, g, get) {
@@ -350,18 +366,40 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 		val, col, _ := get(r, c)
 		out, err := jsonForSave(t, db.FormatValue(val, col.Kind))
 		if err != nil {
-			v.app.flash("JSON edit not applied: "+err.Error(), true)
+			v.app.flash("JSON edit not applied: "+err.Error()+" (Esc restores the value)", true)
 			return "", false
 		}
 		return out, true
 	}
-	keepEdit := func() {
+	// (false: not valid, it stays in the panel)
+	keepEdit := func() bool {
 		if v.edited && v.wasEditable && edit != nil && v.r >= 0 {
-			if t, ok := saveText(v.r, v.c); ok {
-				edit(v.r, v.c, t, false)
+			if t, ok := saveText(v.r, v.c); !ok || !edit(v.r, v.c, t, false) {
+				return false
 			}
-			v.edited = false
 		}
+		v.edited = false
+		return true
+	}
+	v.app.escUsers = append(v.app.escUsers, v.wantsEscape)
+	for v.wantsEscape(gtx) {
+		var tag event.Tag = &v.ed
+		if v.mode == 1 {
+			tag = v.jed
+		}
+		ev, ok := gtx.Event(key.Filter{Focus: tag, Name: key.NameEscape})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(key.Event); ok && e.State == key.Press {
+			v.edited, v.r = false, -1 // rendered again below
+		}
+	}
+	if (r != v.r || c != v.c) && !keepEdit() {
+		// back to the cell with the invalid value
+		r, c = v.r, v.c
+		g.SelectCell(r, c)
+		val, col, has = get(r, c)
 	}
 	v.flushFn = func() bool {
 		if edit == nil || v.r < 0 || v.dropEdit(modelID(g), g, get) {
@@ -377,7 +415,9 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 	}
 	for i := range v.modeBtn {
 		if v.modeBtn[i].Clicked(gtx) {
-			keepEdit()
+			if !keepEdit() {
+				continue
+			}
 			v.mode, v.manualCol = i, c
 			v.r = -1 // re-render
 		}
@@ -389,16 +429,12 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 			want = 1
 		}
 		if want != v.mode {
-			keepEdit()
 			v.mode, v.r = want, -1
 		}
 	}
 	text, truncated := v.render(r, c, val, col, model)
 	// load the cell into the editor when the selection moves (or the value
 	// changed under an unedited editor)
-	if r != v.r || c != v.c {
-		keepEdit()
-	}
 	if r != v.r || c != v.c || !v.edited && text != v.shown {
 		v.r, v.c, v.shown, v.isNull, v.edited = r, c, text, val == nil, false
 		v.model, v.truncated = model, truncated

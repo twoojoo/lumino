@@ -560,8 +560,12 @@ func (a *App) layoutStatus(gtx C) D {
 			})),
 			layout.Rigid(layout.Spacer{Width: 20}.Layout),
 			layout.Flexed(1, center(func(gtx C) D {
-				// messages fade: errors stay longer; a click dismisses them
+				// messages fade: errors stay longer; a click dismisses them,
+				// showing errors in full (the bar cuts them)
 				if a.statusBtn.Clicked(gtx) {
+					if a.statusErr && a.status != "" {
+						a.pushOverlay(newErrorDialog(a, "Error", a.status))
+					}
 					a.status = ""
 				}
 				life := 8 * time.Second

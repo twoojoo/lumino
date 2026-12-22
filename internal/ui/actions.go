@@ -251,6 +251,42 @@ func (r *SQLReview) Layout(gtx C) D {
 	))
 }
 
+// ---- errors ----
+
+// ErrorDialog shows a whole error message, to read and copy.
+type ErrorDialog struct {
+	app         *App
+	title, text string
+	copy, close widget.Clickable
+	done        bool
+	d           dialog
+}
+
+func newErrorDialog(a *App, title, text string) *ErrorDialog {
+	return &ErrorDialog{app: a, title: title, text: text}
+}
+
+func (e *ErrorDialog) Done() bool { return e.done }
+
+func (e *ErrorDialog) Layout(gtx C) D {
+	a, th := e.app, e.app.th
+	if e.close.Clicked(gtx) || e.d.close.Clicked(gtx) {
+		e.done = true
+	}
+	if e.copy.Clicked(gtx) {
+		a.copyLater(e.text)
+	}
+	return e.d.layout(gtx, th, 640, icError, e.title, func(gtx C) D {
+		gtx.Constraints.Min.X = gtx.Constraints.Max.X
+		return layout.Inset{Top: 12, Bottom: 12}.Layout(gtx, func(gtx C) D {
+			return a.selText(gtx, "errdialog", fontMono, 12, pal.TextBright, e.text, 0)
+		})
+	}, footerButtons(nil,
+		func(gtx C) D { return pillButton(gtx, th, &e.copy, icCopyText, "Copy", pal.Text, pal.Hover) },
+		func(gtx C) D { return button(gtx, th, &e.close, "Close", pal.Accent) },
+	))
+}
+
 // ---- history / saved queries ----
 
 func (a *App) openHistory(connID string) {
@@ -577,7 +613,7 @@ func (a *App) onKey(gtx C, e key.Event) {
 	case short && e.Name == "R" || e.Name == key.NameF5:
 		switch t := a.activeTab().(type) {
 		case *TableTab:
-			t.refresh(nil)
+			t.refreshAll()
 		case *ConsoleTab:
 			t.run(false)
 		}
@@ -592,8 +628,11 @@ func (a *App) escape(gtx C) {
 		gtx.Execute(key.FocusCmd{})
 		a.clearLineSels()
 	default:
-		if t, ok := a.activeTab().(*ConsoleTab); ok && t.running {
-			t.cancel()
+		switch t := a.activeTab().(type) {
+		case *ConsoleTab:
+			t.cancel() // when running
+		case *TableTab:
+			t.stop() // when loading
 		}
 	}
 }
