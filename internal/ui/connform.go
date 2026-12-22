@@ -56,7 +56,21 @@ type ConnDialog struct {
 	testMsg                                                 string
 	testOK                                                  bool
 	err                                                     string
+	initial                                                 string // snapshot when opened
 }
+
+// snapshot is the content of the form as text.
+func (d *ConnDialog) snapshot() string {
+	var b strings.Builder
+	for _, ed := range []*widget.Editor{&d.name, &d.host, &d.port, &d.database, &d.user, &d.password, &d.file, &d.urlEd,
+		&d.caFile, &d.certFile, &d.keyFile, &d.serverName, &d.sshHost, &d.sshPort, &d.sshUser, &d.sshKey, &d.sshSecret, &d.initSQL, &d.params} {
+		b.WriteString(ed.Text() + "\x00")
+	}
+	fmt.Fprint(&b, d.drv, d.savePw, d.useSSH, d.readOnly, d.createFile, d.tlsMode, d.sshAuth, d.protected, d.color, d.choiceSel)
+	return b.String()
+}
+
+func (d *ConnDialog) unsaved() bool { return d.snapshot() != d.initial }
 
 // openConnDialog edits a connection ("" = new).
 func (a *App) openConnDialog(id string) {
@@ -78,6 +92,7 @@ func (a *App) openConnDialog(id string) {
 		}
 		d.host.SetText("localhost")
 	}
+	d.initial = d.snapshot()
 	a.overlay = d
 }
 
@@ -437,6 +452,7 @@ func (d *ConnDialog) Done() bool { return d.done }
 // save stores the connection and its secrets.
 func (d *ConnDialog) save(connect bool) {
 	a := d.app
+	d.err = ""
 	c, err := d.config()
 	if err != nil {
 		d.err = err.Error()
@@ -562,7 +578,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 	for i := range d.drvBtns {
 		if d.drvBtns[i].Clicked(gtx) {
 			d.drv = i
-			d.testMsg = ""
+			d.testMsg, d.err = "", ""
 		}
 	}
 	for i := range d.tlsBtns {
@@ -657,6 +673,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 			return formRow(gtx, th, label, lw, func(gtx C) D { return textField(gtx, th, ed, hint, false) })
 		})
 	}
+	d.d.err = d.err
 	return d.d.layout(gtx, th, 720, icDatabase, title, func(gtx C) D {
 		var ch []layout.FlexChild
 		ch = append(ch,
@@ -846,12 +863,6 @@ func (d *ConnDialog) Layout(gtx C) D {
 				}),
 			)
 		}
-		ch = append(ch, layout.Rigid(func(gtx C) D {
-			if d.err == "" {
-				return D{}
-			}
-			return layout.Inset{Top: 10}.Layout(gtx, func(gtx C) D { return iconText(gtx, th, icError, 12, pal.Err, d.err) })
-		}))
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, ch...)
 	}, footerButtons(func(gtx C) D {
 		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,

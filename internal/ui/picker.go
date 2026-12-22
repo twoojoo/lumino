@@ -255,17 +255,18 @@ func (p *Picker) Layout(gtx C) D {
 
 // Confirm is a yes/no modal with optional boolean options.
 type Confirm struct {
-	app        *App
-	title, msg string
-	danger     bool
-	optLabels  []string
-	opts       []bool
-	optBtns    []widget.Clickable
-	onOK       func(opts []bool)
-	onCancel   func() // also when dismissed with Esc or a click outside
-	okLabel    string
-	done       bool
-	ok, cancel widget.Clickable
+	app         *App
+	title, msg  string
+	danger      bool
+	cancelLabel string // "" = Cancel
+	optLabels   []string
+	opts        []bool
+	optBtns     []widget.Clickable
+	onOK        func(opts []bool)
+	onCancel    func() // also when dismissed with Esc or a click outside
+	okLabel     string
+	done        bool
+	ok, cancel  widget.Clickable
 	// optional third button (between Cancel and OK): "Don't save"
 	altLabel string
 	onAlt    func()
@@ -353,6 +354,10 @@ func (c *Confirm) Layout(gtx C) D {
 		if c.optBtns[i].Clicked(gtx) {
 			c.opts[i] = !c.opts[i]
 		}
+	}
+	cancelLabel := c.cancelLabel
+	if cancelLabel == "" {
+		cancelLabel = "Cancel"
 	}
 	w := min(gtx.Dp(460), gtx.Constraints.Max.X-gtx.Dp(40))
 	gtx.Constraints.Min.X, gtx.Constraints.Max.X = w, w
@@ -443,7 +448,7 @@ func (c *Confirm) Layout(gtx C) D {
 						layout.Rigid(func(gtx C) D {
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 								layout.Flexed(1, layout.Spacer{}.Layout),
-								layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &c.cancel, nil, "Cancel", pal.Text, pal.Hover) }),
+								layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &c.cancel, nil, cancelLabel, pal.Text, pal.Hover) }),
 								layout.Rigid(layout.Spacer{Width: 8}.Layout),
 								layout.Rigid(func(gtx C) D {
 									if c.altLabel == "" {
