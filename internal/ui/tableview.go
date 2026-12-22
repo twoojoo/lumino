@@ -275,6 +275,8 @@ type TableTab struct {
 
 	info    *db.TableInfo
 	infoErr error
+	infoGen int  // connection generation infoErr belongs to
+	connErr bool // loadErr comes from a failed connection attempt
 	loading bool
 
 	sess                  db.Session
@@ -347,7 +349,7 @@ func newTableTab(a *App, st prefs.TabState) *TableTab {
 		}
 	}
 	t.grid.Editable = t.editable
-	t.grid.OnEdit = func(r, c int, s string) { t.setText(r, c, s, false) }
+	t.grid.OnEdit = func(r, c int, s string) bool { return t.setText(r, c, s, false) }
 	t.grid.OnSetNull = func(r, c int) { t.setText(r, c, "", true) }
 	t.grid.OnDeleteRows = t.deleteRows
 	t.grid.OnContextMenu = t.gridMenu
@@ -373,6 +375,9 @@ func (t *TableTab) Focused(gtx C) bool {
 func (t *TableTab) Dirty() string {
 	if t.data != nil && t.data.pending() > 0 {
 		return fmt.Sprintf("%d unsaved change(s) to %s.", t.data.pending(), t.ref.Name)
+	}
+	if t.openEdit() {
+		return "An edited value of " + t.ref.Name + " isn't saved."
 	}
 	return ""
 }
@@ -425,19 +430,33 @@ func (t *TableTab) show(view string) {
 
 // ensureInfo loads the table structure once.
 func (t *TableTab) ensureInfo() {
-	if t.info != nil || t.loading || !t.ref.Type.Relation() {
+	cs := t.cs()
+	if t.infoErr != nil && cs.status == stReady && cs.gen != t.infoGen {
+		// connected again since the failure: worth another try
+		t.infoErr = nil
+		if t.connErr {
+			t.connErr, t.loadErr = false, nil
+		}
+	}
+	// a failure is not retried by itself (this runs every frame): reload does
+	if t.info != nil || t.infoErr != nil || t.loading || !t.ref.Type.Relation() {
 		return
 	}
 	t.loading = true
 	t.a.connectOr(t.connID, func(cs *connState) {
 		cs.loadTable(t.ref, func(info *db.TableInfo, err error) {
 			t.loading = false
-			t.info, t.infoErr = info, err
+			t.info, t.infoErr, t.infoGen = info, err, cs.gen
 			if info != nil {
 				t.fillStructure()
 			}
 		})
-	}, func(err error) { t.loading, t.infoErr = false, err })
+	}, func(err error) {
+		t.loading, t.infoErr, t.infoGen = false, err, t.cs().gen
+		if t.data == nil && !t.running && t.loadErr == nil {
+			t.loadErr, t.connErr = err, true // don't connect again for the rows
+		}
+	})
 }
 
 func (t *TableTab) editable(r, c int) bool {
@@ -526,14 +545,15 @@ func (t *TableTab) withSession(then func(db.Session), failed func(error)) {
 // refresh reloads the data after change (filter edits…), asking first
 // when unsaved edits would be discarded.
 func (t *TableTab) refresh(change func()) {
+	if !t.flushEdits() {
+		return
+	}
 	do := func() {
 		if change != nil {
 			change()
 		}
-		if t.data != nil {
-			t.data.revert()
-		}
-		t.loadErr = nil
+		t.revert()
+		t.loadErr, t.infoErr, t.connErr = nil, nil, false
 		t.reload()
 	}
 	if t.data == nil || t.data.pending() == 0 {
@@ -654,7 +674,7 @@ func (t *TableTab) reload() {
 }
 
 func (t *TableTab) sortBy(c int) {
-	if t.data == nil {
+	if t.data == nil || !t.flushEdits() {
 		return
 	}
 	if t.data.pending() > 0 {
@@ -694,13 +714,14 @@ func (t *TableTab) pkSortCol() int {
 }
 
 // setText applies a grid edit (parsed for the column kind).
-func (t *TableTab) setText(r, c int, s string, null bool) {
+func (t *TableTab) setText(r, c int, s string, null bool) bool {
 	if t.data == nil || !t.editable(r, c) {
-		return
+		t.a.flash("This cell can't be edited now", true)
+		return false
 	}
 	if null {
 		t.data.set(r, c, nil)
-		return
+		return true
 	}
 	col := t.data.rs.cols[c]
 	kind := col.Kind
@@ -710,14 +731,35 @@ func (t *TableTab) setText(r, c int, s string, null bool) {
 	v, err := db.ParseValue(s, kind)
 	if err != nil {
 		t.a.flash(col.Name+": "+err.Error(), true)
-		return
+		return false
 	}
 	t.data.set(r, c, v)
+	return true
+}
+
+// openEdit reports whether a cell editor or the value panel holds a change
+// not added to the pending ones yet.
+func (t *TableTab) openEdit() bool { return t.grid.editChanged() || t.value.pendingEdit() }
+
+// flushEdits adds the edits still open to the pending changes; false when
+// one is not valid (it stays open, the reason is shown).
+func (t *TableTab) flushEdits() bool { return t.grid.applyEdit() && t.value.flush() }
+
+// revert drops every unsaved change, open editors included.
+func (t *TableTab) revert() {
+	t.grid.editing = false
+	t.value.discard()
+	if t.data != nil {
+		t.data.revert()
+	}
 }
 
 func (t *TableTab) addRow() {
 	if t.data == nil || t.saving || !t.cs().caps().Insert || t.readOnlyReason() == "views are read-only" || t.a.connReadOnly(t.connID) {
 		t.a.flash("Rows can't be added here", true)
+		return
+	}
+	if !t.flushEdits() {
 		return
 	}
 	t.data.inserted = append(t.data.inserted, make(db.Row, len(t.data.rs.cols)))
@@ -729,6 +771,9 @@ func (t *TableTab) addRow() {
 func (t *TableTab) deleteRows(rows []int) {
 	if t.data == nil || t.saving || t.readOnlyReason() != "" || !t.cs().caps().Delete {
 		t.a.flash("Rows can't be deleted: "+t.readOnlyReason(), true)
+		return
+	}
+	if !t.flushEdits() {
 		return
 	}
 	// inserted rows are simply dropped (from the last one)
@@ -754,7 +799,7 @@ func (t *TableTab) deleteRows(rows []int) {
 // review shows the generated SQL before applying it.
 func (t *TableTab) review() {
 	a := t.a
-	if t.data == nil || t.data.pending() == 0 {
+	if t.data == nil || !t.flushEdits() || t.data.pending() == 0 {
 		return
 	}
 	if !a.allowMutation(t.connID, "Saving changes") {
@@ -920,6 +965,7 @@ func (t *TableTab) loadDDL() {
 
 func (t *TableTab) Layout(gtx C) D {
 	a, th := t.a, t.a.th
+	a.escUsers = append(a.escUsers, t.grid.wantsEscape)
 	views, labels := []string{"data", "structure", "ddl"}, []string{"Data", "Structure", "DDL"}
 	if t.isDocCollection() {
 		views, labels = append(views, "schema", "stats"), append(labels, "Schema", "Stats")
@@ -1033,8 +1079,8 @@ func (t *TableTab) layoutData(gtx C) D {
 	if t.saveBtn.Clicked(gtx) {
 		t.review()
 	}
-	if t.revertBtn.Clicked(gtx) && t.data != nil {
-		t.data.revert()
+	if t.revertBtn.Clicked(gtx) {
+		t.revert()
 	}
 	if t.countBtn.Clicked(gtx) {
 		t.countRows()
@@ -1049,6 +1095,9 @@ func (t *TableTab) layoutData(gtx C) D {
 	pending := 0
 	if t.data != nil {
 		pending = t.data.pending()
+	}
+	if pending == 0 && t.openEdit() {
+		pending = 1 // the value being edited: Save applies it first
 	}
 	ro := t.readOnlyReason()
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,

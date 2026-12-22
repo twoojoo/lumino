@@ -65,7 +65,7 @@ type CodeEditor struct {
 	funcs   map[string]bool
 	types   map[string]bool
 	hl      []lineHL
-	hlValid int // lines [0, hlValid) were lexed with their correct start state
+	hlValid int  // lines [0, hlValid) were lexed with their correct start state
 	json    bool // highlight JSON instead of SQL (value panel)
 
 	focused     bool
@@ -103,6 +103,12 @@ type CodeEditor struct {
 	OnChange      func()
 	OnContextMenu func(at image.Point)
 	Completer     func(e *CodeEditor) *compRequest
+}
+
+// wantsEscape: Escape closes the completion popup or the find bar.
+func (e *CodeEditor) wantsEscape(gtx C) bool {
+	return (e.comp != nil || e.find.open) && gtx.Focused(e) ||
+		e.find.open && (gtx.Focused(&e.find.query) || gtx.Focused(&e.find.repl))
 }
 
 func newCodeEditor(a *App, txt string) *CodeEditor {
@@ -441,6 +447,7 @@ func (e *CodeEditor) tokColor(line string, toks []sqlx.Token, i int) colorNRGBA 
 // ---- events ----
 
 func (e *CodeEditor) update(gtx C) {
+	e.app.escUsers = append(e.app.escUsers, e.wantsEscape)
 	e.find.update(gtx)
 	wasFocused := e.focused
 	e.focused = gtx.Focused(e)

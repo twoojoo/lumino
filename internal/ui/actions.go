@@ -7,11 +7,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"gioui.org/io/clipboard"
+	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -138,7 +140,9 @@ func (a *App) dropObject(connID string, ref db.ObjectRef, truncate bool) {
 		})
 	})
 	c.typeName = ref.Name // always typed: dropping is irreversible
-	c.prodCtx = cs.name()
+	if a.connProtected(connID) {
+		c.prodCtx = cs.name()
+	}
 	c.okLabel = verb
 	a.overlay = c
 }
@@ -496,9 +500,12 @@ func (a *App) handleKeys(gtx C) {
 		gtx.Execute(clipboard.ReadCmd{Tag: a.pendingPaste})
 		a.pendingPaste = nil
 	}
+	var esc []event.Filter
+	if !slices.ContainsFunc(a.escWere, func(wants func(C) bool) bool { return wants(gtx) }) {
+		esc = append(esc, key.Filter{Name: key.NameEscape})
+	}
 	for {
-		ev, ok := gtx.Event(
-			key.Filter{Name: key.NameEscape},
+		ev, ok := gtx.Event(append(esc,
 			key.Filter{Name: "K", Required: key.ModShortcut},
 			key.Filter{Name: "P", Required: key.ModShortcut, Optional: key.ModShift},
 			key.Filter{Name: "T", Required: key.ModShortcut},
@@ -514,7 +521,7 @@ func (a *App) handleKeys(gtx C) {
 			key.Filter{Name: "+", Required: key.ModShortcut, Optional: key.ModShift},
 			key.Filter{Name: "-", Required: key.ModShortcut},
 			key.Filter{Name: "0", Required: key.ModShortcut},
-		)
+		)...)
 		if !ok {
 			break
 		}

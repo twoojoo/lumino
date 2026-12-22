@@ -150,7 +150,8 @@ func (a *App) tabMenu(i int) {
 				a.saveQueryDialogThen(x.connID, x.ed.Text(), x.queryName(), nil, nil)
 			}},
 			&menuItem{icon: icAdd, label: "Duplicate console", action: func() {
-				a.newConsole(x.connID, x.schema, x.ed.Text())
+				n := a.newConsoleIn(x.connID, x.catalog, x.schema, x.ed.Text())
+				n.manual = n.manual || x.manual
 			}},
 		)
 	case *TableTab:
@@ -203,7 +204,8 @@ func (a *App) newConsole(connID, schema, text string) *ConsoleTab {
 // newConsoleIn opens a console on a catalog and schema (catalog "" = the
 // connection's).
 func (a *App) newConsoleIn(connID, catalog, schema, text string) *ConsoleTab {
-	t := newConsoleTab(a, prefs.TabState{Kind: "console", ConnID: connID, Schema: schema, Catalog: catalog, Text: text})
+	t := newConsoleTab(a, prefs.TabState{Kind: "console", ConnID: connID, Schema: schema, Catalog: catalog, Text: text,
+		Manual: a.connProtected(connID)}) // protected connections start with manual transactions
 	a.addTab(t)
 	return t
 }

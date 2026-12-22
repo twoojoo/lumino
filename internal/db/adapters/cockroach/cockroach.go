@@ -18,8 +18,9 @@ func init() { db.Register(Driver{}) }
 // Driver opens CockroachDB connections.
 type Driver struct{}
 
+// DDLCommits: autocommit_before_ddl is on by default in recent versions.
 var caps = db.Capabilities{
-	Schemas: true, Transactions: true, ReadOnlyTx: true, Cancel: true, ForeignKeys: true, Sequences: true,
+	Schemas: true, Transactions: true, DDLCommits: true, ReadOnlyTx: true, Cancel: true, ForeignKeys: true, Sequences: true,
 	Views: true, MatViews: true, Insert: true, Update: true, Delete: true, TLS: true,
 }
 

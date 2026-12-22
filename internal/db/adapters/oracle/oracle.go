@@ -25,7 +25,7 @@ func init() { db.Register(Driver{}) }
 type Driver struct{}
 
 var caps = db.Capabilities{
-	Schemas: true, Transactions: true, Cancel: true, ForeignKeys: true, Sequences: true, Functions: true,
+	Schemas: true, Transactions: true, DDLCommits: true, Cancel: true, ForeignKeys: true, Sequences: true, Functions: true,
 	Procedures: true, Triggers: true, Views: true, MatViews: true, Insert: true, Update: true, Delete: true, TLS: true,
 }
 

@@ -204,6 +204,9 @@ func TestUIMongoTools(t *testing.T) {
 	if cf.typeName != "import_ui" {
 		t.Fatalf("drop confirmation %q", cf.typeName)
 	}
+	if cf.prodCtx != "" {
+		t.Fatalf("protected banner %q on an unprotected connection", cf.prodCtx)
+	}
 	cf.onOK(nil)
 	h.waitFor("import", func() bool { return !id.running && id.result != "" })
 	if id.failed || count(`db.import_ui.countDocuments({when: {$type: "date"}})`) != "1" || count(`db.import_ui.countDocuments({n: {$type: "long"}})`) != "1" {

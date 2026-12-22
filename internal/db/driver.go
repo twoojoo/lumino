@@ -15,18 +15,21 @@ type Capabilities struct {
 	Catalogs     bool // a catalog level above schemas (Trino)
 	Schemas      bool // false: objects live directly under the connection
 	Transactions bool
-	ReadOnlyTx   bool // the server can enforce read-only sessions
-	Cancel       bool // a running statement can be cancelled
-	ForeignKeys  bool
-	Sequences    bool
-	Functions    bool
-	Procedures   bool
-	Triggers     bool
-	Views        bool
-	MatViews     bool
-	Insert       bool // row editing in the grid
-	Update       bool
-	Delete       bool
+	// DDLCommits: DDL commits the open transaction by itself (MySQL,
+	// Oracle): a rollback can't undo it.
+	DDLCommits  bool
+	ReadOnlyTx  bool // the server can enforce read-only sessions
+	Cancel      bool // a running statement can be cancelled
+	ForeignKeys bool
+	Sequences   bool
+	Functions   bool
+	Procedures  bool
+	Triggers    bool
+	Views       bool
+	MatViews    bool
+	Insert      bool // row editing in the grid
+	Update      bool
+	Delete      bool
 	// EditNeedsWarning: updates/deletes are asynchronous mutations or
 	// otherwise unusual (ClickHouse ALTER … UPDATE); the UI warns first.
 	EditNeedsWarning string

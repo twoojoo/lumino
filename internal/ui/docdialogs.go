@@ -89,7 +89,9 @@ func (d *ImportDialog) begin() {
 		if d.drop {
 			c.typeName = d.ref.Name
 		}
-		c.prodCtx = a.connState(d.connID).name()
+		if a.connProtected(d.connID) {
+			c.prodCtx = a.connState(d.connID).name()
+		}
 		c.okLabel = "Import"
 		a.overlay = c
 		return

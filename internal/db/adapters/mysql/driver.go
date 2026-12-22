@@ -46,7 +46,7 @@ var fields = []db.Field{db.FieldHost, db.FieldPort, db.FieldDatabase, db.FieldUs
 
 func (d Driver) caps() db.Capabilities {
 	c := db.Capabilities{
-		Schemas: true, Transactions: true, ReadOnlyTx: true, Cancel: true, ForeignKeys: true,
+		Schemas: true, Transactions: true, DDLCommits: true, ReadOnlyTx: true, Cancel: true, ForeignKeys: true,
 		Functions: true, Procedures: true, Triggers: true, Views: true,
 		Insert: true, Update: true, Delete: true, TLS: true, MultiResultSets: true,
 	}

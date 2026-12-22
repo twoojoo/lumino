@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -80,10 +81,14 @@ type App struct {
 	tipTags       map[string]*tipTag
 	frame         uint64
 	sels          map[string]*selState
-	selFocused    bool        // a selectable text has the keyboard focus (this frame)
-	selWasFocused bool        // … in the previous frame (keys are handled first)
-	lineSel       *lineSelect // line selection with the focus (this frame)
-	lineSelPrev   *lineSelect
+	selFocused    bool // a selectable text has the keyboard focus (this frame)
+	selWasFocused bool // … in the previous frame (keys are handled first)
+	// escUsers are the widgets on screen Escape may belong to (this frame,
+	// then the previous one): the shortcuts are handled before the widgets
+	// and would take the key from them.
+	escUsers, escWere []func(C) bool
+	lineSel           *lineSelect // line selection with the focus (this frame)
+	lineSelPrev       *lineSelect
 
 	notifier *notify.Notifier
 	saveAt   time.Time // debounced workspace save
@@ -311,6 +316,15 @@ func (a *App) pushOverlay(o overlay) {
 	a.overlayQueue = append(a.overlayQueue, o)
 }
 
+// dropOverlay removes o, open or still queued.
+func (a *App) dropOverlay(o overlay) {
+	a.overlayQueue = slices.DeleteFunc(a.overlayQueue, func(x overlay) bool { return x == o })
+	if a.overlay == o {
+		a.overlay = nil
+	}
+	a.invalidate()
+}
+
 // nextOverlay shows the next queued overlay once none is open.
 func (a *App) nextOverlay() {
 	if a.overlay == nil && len(a.overlayQueue) > 0 {
@@ -328,6 +342,7 @@ func (a *App) layout(gtx C) {
 	a.frame++
 	a.selWasFocused, a.selFocused = a.selFocused, false
 	a.lineSelPrev, a.lineSel = a.lineSel, nil
+	a.escWere, a.escUsers = a.escUsers, a.escWere[:0]
 	fill(gtx, pal.Bg)
 	if a.overlay != nil && a.overlay.Done() {
 		a.overlay = nil
