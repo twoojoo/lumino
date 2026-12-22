@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"slices"
 	"sort"
 	"strings"
 
@@ -67,14 +68,22 @@ type Sidebar struct {
 	dragging bool
 	grabX    float32
 	scrollTo string
+	// unsearched counts the schemas the filter still has to load
+	unsearched int
 }
 
 func newSidebar(a *App) *Sidebar {
 	s := &Sidebar{app: a, clicks: map[string]*widget.Clickable{}, tags: map[string]*int{}, expanded: map[string]bool{}}
 	s.list.Axis = layout.Vertical
 	s.filter.SingleLine = true
+	// an expanded connection connects: at startup only the one of the active
+	// tab does (what was open below the others is kept)
+	active := ""
+	if i := a.prefs.ActiveTab; i >= 0 && i < len(a.prefs.Tabs) {
+		active = connKey(a.prefs.Tabs[i].ConnID)
+	}
 	for _, k := range a.prefs.Expanded {
-		s.expanded[k] = true
+		s.expanded[k] = k == active || strings.Count(k, "|") > 1
 	}
 	s.width = a.prefs.SidebarWidth
 	return s
@@ -104,8 +113,8 @@ func (s *Sidebar) expand(key string, on bool) {
 // schemas only: objects reload lazily anyway).
 func (s *Sidebar) expandedKeys() []string {
 	var out []string
-	for k := range s.expanded {
-		if !strings.Contains(k, "|o|") {
+	for k, on := range s.expanded {
+		if on && !strings.Contains(k, "|o|") {
 			out = append(out, k)
 		}
 	}
@@ -160,7 +169,10 @@ func (s *Sidebar) build() []treeRow {
 		}
 		rr = append(rr, treeRow{key: ck, kind: nConn, label: cfg.Name, extra: extra, connID: id, expandable: true,
 			icon: icDatabase, iconColor: a.connColor(id)})
-		if !s.expanded[ck] {
+		if q != "" && cs.status != stReady {
+			rr[len(rr)-1].extra = "not connected: not searched"
+		}
+		if !s.expanded[ck] && (q == "" || cs.status != stReady) {
 			continue
 		}
 		switch cs.status {
@@ -183,6 +195,11 @@ func (s *Sidebar) build() []treeRow {
 			}
 			for _, cat := range cs.catalogs {
 				kk := catKey(id, cat)
+				if q != "" && !s.expanded[kk] {
+					rr = append(rr, treeRow{key: kk, kind: nCatalog, depth: 1, label: cat, extra: "expand to search", connID: id, icon: icDatabase,
+						iconColor: pal.TextDim, expandable: true, ref: db.ObjectRef{Catalog: cat}})
+					continue
+				}
 				rr = append(rr, treeRow{key: kk, kind: nCatalog, depth: 1, label: cat, connID: id, icon: icDatabase,
 					iconColor: pal.TextDim, expandable: true, ref: db.ObjectRef{Catalog: cat}})
 				if s.expanded[kk] {
@@ -213,6 +230,8 @@ func (s *Sidebar) schemas(rr []treeRow, cs *connState, cat string, depth int, q 
 	if !ok {
 		return s.pending(rr, cs, "schemas:"+cat, catKey(id, cat), depth, func() { cs.loadSchemas(cat) })
 	}
+	start := len(rr)
+	s.unsearched = 0
 	var sys []db.Schema
 	for _, sc := range list {
 		if sc.System {
@@ -220,6 +239,14 @@ func (s *Sidebar) schemas(rr []treeRow, cs *connState, cat string, depth int, q 
 			continue
 		}
 		rr = s.schemaRow(rr, cs, cat, sc, depth, q)
+	}
+	switch {
+	case q == "":
+	case s.unsearched > 0:
+		rr = append(rr, treeRow{key: catKey(id, cat) + "|searching", kind: nInfo, depth: depth, connID: id,
+			label: fmt.Sprintf("Searching %d more schema(s)…", s.unsearched)})
+	case len(rr) == start:
+		rr = append(rr, treeRow{key: catKey(id, cat) + "|nomatch", kind: nInfo, depth: depth, connID: id, label: "No object matches"})
 	}
 	if len(sys) > 0 {
 		sk := sysKey(id, cat)
@@ -237,6 +264,28 @@ func (s *Sidebar) schemas(rr []treeRow, cs *connState, cat string, depth int, q 
 func (s *Sidebar) schemaRow(rr []treeRow, cs *connState, cat string, sc db.Schema, depth int, q string) []treeRow {
 	k := metaKey{cat, sc.Name}
 	sk := schemaKey(cs.id, k)
+	if q != "" {
+		objs, ok := cs.objects[k]
+		ek := "objects:" + k.catalog + "\x00" + k.schema
+		if !ok && cs.errs[ek] == nil {
+			// a few at a time: servers can have hundreds of schemas
+			s.unsearched++
+			n := 0
+			for l := range cs.loading {
+				if strings.HasPrefix(l, "objects:") {
+					n++
+				}
+			}
+			if n < 4 {
+				cs.loadObjects(k)
+			}
+			return rr
+		}
+		if cs.errs[ek] == nil && !strings.Contains(strings.ToLower(sc.Name), q) &&
+			!slices.ContainsFunc(objs, func(o db.Object) bool { return strings.Contains(strings.ToLower(o.Ref.Name), q) }) {
+			return rr
+		}
+	}
 	ic := icSchema
 	if s.expanded[sk] {
 		ic = icSchemaOpen
@@ -247,7 +296,7 @@ func (s *Sidebar) schemaRow(rr []treeRow, cs *connState, cat string, sc db.Schem
 	}
 	rr = append(rr, treeRow{key: sk, kind: nSchema, depth: depth, label: sc.Name, extra: extra, connID: cs.id,
 		icon: ic, iconColor: pal.Accent, expandable: true, ref: db.ObjectRef{Catalog: cat, Schema: sc.Name, Type: db.ObjSchema}})
-	if s.expanded[sk] || q != "" && cs.objects[k] != nil {
+	if s.expanded[sk] || q != "" {
 		rr = s.folders(rr, cs, k, depth+1, q)
 	}
 	return rr
@@ -532,6 +581,17 @@ func (s *Sidebar) layoutList(gtx C) D {
 	return material.List(th, &s.list).Layout(gtx, len(s.rows), func(gtx C, i int) D {
 		r := s.rows[i]
 		cl := s.click(r.key)
+		// the arrow first: the row gets its clicks too, and must know that the
+		// pointer is on it
+		if hasChevron(r) {
+			for s.click(r.key + "|chevron").Clicked(gtx) {
+				if r.kind == nConn {
+					s.activate(r)
+				} else {
+					s.expand(r.key, !s.expanded[r.key])
+				}
+			}
+		}
 		for {
 			c, ok := cl.Update(gtx)
 			if !ok {
@@ -539,6 +599,9 @@ func (s *Sidebar) layoutList(gtx C) D {
 			}
 			s.sel = r.key
 			gtx.Execute(key.FocusCmd{Tag: &s.focusTag})
+			if chev := s.clicks[r.key+"|chevron"]; chev != nil && chev.Hovered() {
+				continue // the arrow handles its own clicks
+			}
 			if c.NumClicks >= 2 {
 				s.activate(r)
 			} else if r.expandable && r.kind != nObject && r.kind != nConn {
@@ -581,6 +644,10 @@ func (s *Sidebar) layoutList(gtx C) D {
 	})
 }
 
+// hasChevron reports whether the arrow is a button of its own: a click on
+// these rows only selects them (schemas and folders open).
+func hasChevron(r treeRow) bool { return r.expandable && (r.kind == nConn || r.kind == nObject) }
+
 func (s *Sidebar) layoutRow(gtx C, th *material.Theme, r treeRow) D {
 	a := s.app
 	textC := pal.Text
@@ -596,7 +663,13 @@ func (s *Sidebar) layoutRow(gtx C, th *material.Theme, r treeRow) D {
 		if s.expanded[r.key] {
 			ic = icExpand
 		}
-		return mdi(gtx, ic, pal.TextDim, 14)
+		if !hasChevron(r) {
+			return mdi(gtx, ic, pal.TextDim, 14)
+		}
+		return s.click(r.key+"|chevron").Layout(gtx, func(gtx C) D {
+			gtx.Constraints = layout.Exact(image.Pt(gtx.Dp(14), gtx.Dp(24)))
+			return layout.Center.Layout(gtx, func(gtx C) D { return mdi(gtx, ic, pal.TextDim, 14) })
+		})
 	}))
 	if r.kind == nInfo {
 		c := pal.TextDim

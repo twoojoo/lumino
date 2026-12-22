@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -165,7 +166,10 @@ type FormDialog struct {
 	ok, canc widget.Clickable
 	okLabel  string
 	d        dialog
+	initial  []string
 }
+
+func (f *FormDialog) unsaved() bool { return !slices.Equal(f.values(), f.initial) }
 
 func newFormDialog(a *App, lang db.Language, title, note string, submit func([]string) error, fields ...*formField) *FormDialog {
 	f := &FormDialog{app: a, title: title, note: note, fields: fields, submit: submit, okLabel: "Review…"}
@@ -189,6 +193,7 @@ func newFormDialog(a *App, lang db.Language, title, note string, submit func([]s
 		fl.code.OnCommand = func(cmd string) bool { f.run(); return true }
 		fl.code.Completer = func(e *CodeEditor) *compRequest { return queryItems(lang, nil) }
 	}
+	f.initial = f.values()
 	return f
 }
 

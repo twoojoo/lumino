@@ -24,7 +24,10 @@ type DocEditor struct {
 	ok, canc widget.Clickable
 	d        dialog
 	single   bool
+	initial  string
 }
+
+func (de *DocEditor) unsaved() bool { return de.ed.Text() != de.initial }
 
 // newDocEditor opens text for editing; single edits one value on one line.
 func newDocEditor(a *App, lang db.Language, title, note, text string, single bool, fields func() []string, save func(string) error) *DocEditor {
@@ -42,6 +45,7 @@ func newDocEditor(a *App, lang db.Language, title, note, text string, single boo
 	}
 	de.ed.Completer = func(*CodeEditor) *compRequest { return queryItems(lang, fields) }
 	de.ed.SetCaretOffset(0)
+	de.initial = de.ed.Text()
 	return de
 }
 

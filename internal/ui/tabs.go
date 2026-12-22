@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"errors"
 	"image"
+	"slices"
 	"strings"
 
 	"gioui.org/io/event"
@@ -149,6 +151,19 @@ func (a *App) tabMenu(i int) {
 			&menuItem{icon: icBookmark, label: "Save query…", action: func() {
 				a.saveQueryDialogThen(x.connID, x.ed.Text(), x.queryName(), nil, nil)
 			}},
+			&menuItem{icon: icEdit, label: "Rename…", action: func() {
+				f := newFormDialog(a, nil, "Rename the console", "", func(v []string) error {
+					name := strings.TrimSpace(v[0])
+					if name == "" {
+						return errors.New("type a name")
+					}
+					x.title = name
+					a.scheduleSave()
+					return nil
+				}, plainField("Name", "", x.title, false))
+				f.okLabel = "Rename"
+				a.overlay = f
+			}},
 			&menuItem{icon: icAdd, label: "Duplicate console", action: func() {
 				n := a.newConsoleIn(x.connID, x.catalog, x.schema, x.ed.Text())
 				n.manual = n.manual || x.manual
@@ -295,67 +310,112 @@ func (a *App) layoutTabs(gtx C) D {
 	fillRect(gtx, pal.Header, image.Rectangle{Max: sz})
 	fillRect(gtx, pal.Border, image.Rect(0, h-gtx.Dp(1), sz.X, h))
 	gtx.Constraints = layout.Exact(sz)
-	var items []layout.FlexChild
 	n := len(a.tabs)
-	// tabs shrink to share the strip once they don't fit
+	// tabs shrink to share the strip, then it scrolls
 	maxW := gtx.Dp(220)
 	if n > 0 {
-		maxW = max(gtx.Dp(90), min(maxW, (sz.X-gtx.Dp(40))/n))
+		maxW = max(gtx.Dp(130), min(maxW, (sz.X-gtx.Dp(70))/n))
 	}
-	for i, t := range a.tabs {
-		i, t := i, t
-		items = append(items, layout.Rigid(func(gtx C) D {
-			active := i == a.tabIdx
-			gtx.Constraints.Max.X = maxW
-			m := op.Record(gtx.Ops)
-			dims := layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx C) D {
-					return a.tabBtns[i].Layout(gtx, func(gtx C) D {
-						c := pal.TextDim
-						if active || a.tabBtns[i].Hovered() {
-							c = pal.TextBright
-						}
-						return layout.Inset{Left: 12, Right: 4, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
-							return iconText(gtx, th, t.Icon(), 12, c, t.Title())
-						})
-					})
-				}),
-				layout.Rigid(func(gtx C) D {
-					// the dot of a dirty tab turns into the close button when
-					// the tab is hovered (the button gets no hover while hidden)
-					if t.Dirty() != "" && !a.tabClose[i].Hovered() && !a.tabBtns[i].Hovered() {
-						return layout.Inset{Right: 9, Left: 3}.Layout(gtx, func(gtx C) D { return dot(gtx, pal.Accent, 8) })
+	if a.tabListBtn.Clicked(gtx) {
+		a.pickTab()
+	}
+	item := func(gtx C, i int) D {
+		t := a.tabs[i]
+		if a.tabBtns[i].Hovered() {
+			a.hint("tab/"+itoa(i), tabHint(a, t))
+		}
+		active := i == a.tabIdx
+		gtx.Constraints.Max.X = maxW
+		m := op.Record(gtx.Ops)
+		dims := layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Flexed(1, func(gtx C) D {
+				return a.tabBtns[i].Layout(gtx, func(gtx C) D {
+					c := pal.TextDim
+					if active || a.tabBtns[i].Hovered() {
+						c = pal.TextBright
 					}
-					return layout.Inset{Right: 6}.Layout(gtx, func(gtx C) D { return iconOnly(gtx, &a.tabClose[i], icClose, 12) })
-				}),
-			)
-			call := m.Stop()
-			w := dims.Size.X
-			if active {
-				fillRect(gtx, pal.Bg, image.Rect(0, 0, w, h))
-			}
-			// connection color, red when protected
-			c := a.connColor(t.ConnID())
-			if active {
-				fillRect(gtx, c, image.Rect(0, 0, w, gtx.Dp(2)))
-			} else {
-				fillRect(gtx, withAlpha(c, 0x80), image.Rect(0, 0, w, gtx.Dp(1)))
-			}
-			fillRect(gtx, pal.Border, image.Rect(w-gtx.Dp(1), gtx.Dp(6), w, h-gtx.Dp(6)))
-			call.Add(gtx.Ops)
-			// middle click closes (passing the other clicks to the buttons)
-			pass := pointer.PassOp{}.Push(gtx.Ops)
-			area := clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops)
-			event.Op(gtx.Ops, &a.tabTags[i])
-			area.Pop()
-			pass.Pop()
-			return D{Size: image.Pt(w, h)}
-		}))
+					return layout.Inset{Left: 12, Right: 4, Top: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
+						title := t.Title()
+						// the name matters more than the connection (color
+						// and tooltip tell it)
+						if ct, ok := t.(*ConsoleTab); ok && truncated(gtx, th, fontSans, 12, title, gtx.Constraints.Max.X-gtx.Dp(22)) {
+							title = ct.title
+						}
+						return iconText(gtx, th, t.Icon(), 12, c, title)
+					})
+				})
+			}),
+			layout.Rigid(func(gtx C) D {
+				// the dot of a dirty tab turns into the close button when
+				// the tab is hovered (the button gets no hover while hidden)
+				if t.Dirty() != "" && !a.tabClose[i].Hovered() && !a.tabBtns[i].Hovered() {
+					return layout.Inset{Right: 9, Left: 3}.Layout(gtx, func(gtx C) D { return dot(gtx, pal.Accent, 8) })
+				}
+				return layout.Inset{Right: 6}.Layout(gtx, func(gtx C) D { return iconOnly(gtx, &a.tabClose[i], icClose, 12) })
+			}),
+		)
+		call := m.Stop()
+		w := dims.Size.X
+		if active {
+			fillRect(gtx, pal.Bg, image.Rect(0, 0, w, h))
+		}
+		// connection color, red when protected
+		c := a.connColor(t.ConnID())
+		if active {
+			fillRect(gtx, c, image.Rect(0, 0, w, gtx.Dp(2)))
+		} else {
+			fillRect(gtx, withAlpha(c, 0x80), image.Rect(0, 0, w, gtx.Dp(1)))
+		}
+		fillRect(gtx, pal.Border, image.Rect(w-gtx.Dp(1), gtx.Dp(6), w, h-gtx.Dp(6)))
+		call.Add(gtx.Ops)
+		// middle click closes (passing the other clicks to the buttons)
+		pass := pointer.PassOp{}.Push(gtx.Ops)
+		area := clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops)
+		event.Op(gtx.Ops, &a.tabTags[i])
+		area.Pop()
+		pass.Pop()
+		return D{Size: image.Pt(w, h)}
 	}
-	items = append(items, layout.Rigid(func(gtx C) D {
-		return layout.Inset{Left: 4, Top: 6}.Layout(gtx, func(gtx C) D { return iconOnly(gtx, &a.newTabBtn, icAdd, 16) })
-	}))
-	return layout.Flex{Alignment: layout.Start}.Layout(gtx, items...)
+	a.tabStrip.layout(gtx, n, a.tabIdx, item, func(gtx C) D {
+		return layout.Inset{Left: 4}.Layout(gtx, func(gtx C) D {
+			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx C) D {
+					if !a.tabStrip.overflow {
+						return D{}
+					}
+					return iconOnly(gtx, &a.tabListBtn, icExpand, 16)
+				}),
+				layout.Rigid(func(gtx C) D { return iconOnly(gtx, &a.newTabBtn, icAdd, 16) }),
+			)
+		})
+	})
+	return D{Size: sz}
+}
+
+// tabHint is the tooltip of a tab: titles are cut, and tables of several
+// schemas and connections share the name.
+func tabHint(a *App, t Tab) string {
+	if tt, ok := t.(*TableTab); ok {
+		return tt.ref.String() + "  ·  " + tt.cs().name()
+	}
+	return t.Title()
+}
+
+// pickTab lists the open tabs.
+func (a *App) pickTab() {
+	tabs := slices.Clone(a.tabs)
+	items, icons := make([]string, len(tabs)), make([]*widget.Icon, len(tabs))
+	for i, t := range tabs {
+		items[i], icons[i] = tabHint(a, t), t.Icon()
+	}
+	p := newPicker(a, "Open tabs", items, false, nil)
+	p.itemIcons = icons
+	p.onPickIndex = func(i int) {
+		if j := a.findTab(func(x Tab) bool { return x == tabs[i] }); j >= 0 {
+			a.tabIdx = j
+		}
+	}
+	a.overlay = p
 }
 
 // middleClickTabs closes a tab on middle click.

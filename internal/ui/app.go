@@ -81,6 +81,10 @@ type App struct {
 	tipTags       map[string]*tipTag
 	frame         uint64
 	sels          map[string]*selState
+	focusBack     event.Tag // focused before the open overlay
+	shownTab      Tab       // active tab of the last frame
+	tabStrip      hstrip
+	tabListBtn    widget.Clickable
 	selFocused    bool // a selectable text has the keyboard focus (this frame)
 	selWasFocused bool // … in the previous frame (keys are handled first)
 	// escUsers are the widgets on screen Escape may belong to (this frame,
@@ -106,6 +110,10 @@ type overlay interface {
 // canceler is implemented by overlays that must know when they are
 // dismissed from outside (Esc, click on the backdrop).
 type canceler interface{ cancelled() }
+
+// unsaver is implemented by forms: unsaved reports whether dismissing them
+// would lose something typed.
+type unsaver interface{ unsaved() bool }
 
 // Version is the lumino release, shown in the preferences.
 var Version = "dev"
@@ -283,6 +291,35 @@ func (a *App) copyLaterMsg(s, msg string) {
 	a.invalidate()
 }
 
+// syncFocus moves the keyboard when a dialog opens or closes and when the
+// active tab changes.
+func (a *App) syncFocus(gtx C) {
+	if a.overlay != a.shownOverlay {
+		// a new modal takes the keyboard from the widget behind it (the
+		// overlay focuses its own inputs when laid out, later this frame)
+		if a.overlay != nil {
+			if a.shownOverlay == nil {
+				a.focusBack = a.focusedInput(gtx)
+			}
+			gtx.Execute(key.FocusCmd{})
+		} else if a.focusBack != nil && a.activeTab() == a.shownTab {
+			gtx.Execute(key.FocusCmd{Tag: a.focusBack})
+		} else {
+			a.focusTab(gtx)
+		}
+		a.shownOverlay = a.overlay
+	}
+	if t := a.activeTab(); t != a.shownTab && a.overlay == nil {
+		// the tree keeps the keyboard while it opens tables, the assistant
+		// while it works in the tabs
+		_, table := t.(*TableTab)
+		if !(table && gtx.Focused(&a.sidebar.focusTag)) && !a.ai.focused(gtx) {
+			a.focusTab(gtx)
+		}
+		a.shownTab = t
+	}
+}
+
 // textFocused reports whether a text input currently owns the keyboard.
 func (a *App) textFocused(gtx C) bool {
 	if a.overlay != nil {
@@ -294,13 +331,57 @@ func (a *App) textFocused(gtx C) bool {
 	return a.sidebar.focused(gtx) || a.ai.focused(gtx)
 }
 
-// dismissOverlay closes the overlay from outside (Esc, backdrop).
-func (a *App) dismissOverlay(gtx C) {
-	if c, ok := a.overlay.(canceler); ok {
-		c.cancelled()
+// focusTab gives the keyboard to the main widget of the active tab.
+func (a *App) focusTab(gtx C) {
+	switch t := a.activeTab().(type) {
+	case *ConsoleTab:
+		gtx.Execute(key.FocusCmd{Tag: t.ed})
+	case *TableTab:
+		if t.view == "data" && t.data != nil && t.loadErr == nil && (t.mode == viewTable || !t.data.rs.hasDocs()) {
+			gtx.Execute(key.FocusCmd{Tag: &t.grid.tag})
+		}
 	}
-	a.overlay = nil
+}
+
+// focusedInput is the widget with the keyboard, to give it back once a
+// dialog closes (nil = none of the known ones).
+func (a *App) focusedInput(gtx C) event.Tag {
+	tags := []event.Tag{&a.sidebar.focusTag, &a.sidebar.filter, &a.ai.input}
+	switch t := a.activeTab().(type) {
+	case *ConsoleTab:
+		tags = append(tags, t.ed, &t.grid.tag, &t.value.ed, t.value.jed)
+	case *TableTab:
+		tags = append(tags, &t.grid.tag, &t.grid.editor, t.where, t.proj, t.sortEd, &t.limit, &t.value.ed, t.value.jed, t.ddl)
+	}
+	for _, tag := range tags {
+		if gtx.Focused(tag) {
+			return tag
+		}
+	}
+	return nil
+}
+
+// dismissOverlay closes the overlay from outside (Esc, backdrop).
+// A form holding typed text asks first.
+func (a *App) dismissOverlay(gtx C) {
+	ov := a.overlay
+	cancel := func() {
+		if c, ok := ov.(canceler); ok {
+			c.cancelled()
+		}
+	}
 	gtx.Execute(key.FocusCmd{})
+	if f, ok := ov.(unsaver); ok && f.unsaved() {
+		c := newConfirm(a, "Discard changes?", "What you typed in this form will be lost.", true, func(bool) { cancel() })
+		c.okLabel, c.cancelLabel = "Discard", "Keep editing"
+		c.onCancel = func() { a.overlay = ov }
+		a.overlay = c
+		return
+	}
+	cancel()
+	if a.overlay == ov { // cancelling may reopen another one
+		a.overlay = nil
+	}
 	a.nextOverlay()
 }
 
@@ -352,14 +433,7 @@ func (a *App) layout(gtx C) {
 	a.handleKeys(gtx)
 	// after handleKeys: an overlay opened by a shortcut must be seen this
 	// frame, or the focus it asks for when laid out is cleared next frame
-	if a.overlay != a.shownOverlay {
-		// a new modal takes the keyboard from the widget behind it (the
-		// overlay focuses its own inputs when laid out, later this frame)
-		if a.overlay != nil {
-			gtx.Execute(key.FocusCmd{})
-		}
-		a.shownOverlay = a.overlay
-	}
+	a.syncFocus(gtx)
 	if a.pendingCopy != nil {
 		copyText(gtx, *a.pendingCopy)
 		msg := a.pendingCopyMsg
@@ -407,6 +481,7 @@ func (a *App) layout(gtx C) {
 
 	a.layoutPolicyFrame(gtx)
 	if a.overlay != nil {
+		a.syncFocus(gtx) // opened by a click in this frame
 		a.layoutModal(gtx)
 	}
 	a.layoutTooltip(gtx)

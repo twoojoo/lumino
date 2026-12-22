@@ -724,6 +724,13 @@ func newAISettings(a *App, p *AIPanel) *AISettings {
 
 func (s *AISettings) Done() bool { return s.done }
 
+// unsaved reports whether the fields differ from the stored provider.
+func (s *AISettings) unsaved() bool {
+	stored := AISettings{panel: s.panel}
+	stored.load(s.sel)
+	return s.model.Text() != stored.model.Text() || s.baseURL.Text() != stored.baseURL.Text() || s.apiKey.Text() != stored.apiKey.Text()
+}
+
 func (s *AISettings) load(id string) {
 	s.sel = id
 	pr, _ := ai.PresetByID(id)

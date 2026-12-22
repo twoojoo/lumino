@@ -70,6 +70,7 @@ type ConsoleTab struct {
 	histBtn, saveBtn, aiBtn, fetchAllBtn, exportBtn, valueBtn     widget.Clickable
 	modeBtns                                                      [2]widget.Clickable
 	resTabs                                                       []widget.Clickable
+	resStrip                                                      hstrip
 	resMode                                                       int // viewTable | viewTree | viewJSON (document results)
 	resModeBtns                                                   [3]widget.Clickable
 	docs                                                          *docView
@@ -113,20 +114,28 @@ func newConsoleTab(a *App, st prefs.TabState) *ConsoleTab {
 	if c, ok := a.prefs.Conn(st.ConnID); ok && prefsProtected(c) && st.Kind == "console" && st.Text == "" {
 		t.manual = true // an empty restored console: as a new one (newConsoleIn)
 	}
-	n := 1
-	for _, x := range a.tabs {
-		if c, ok := x.(*ConsoleTab); ok && c.connID == st.ConnID {
-			n++
+	// the first free name
+	for n := 1; ; n++ {
+		t.title = "console"
+		if n > 1 {
+			t.title = fmt.Sprintf("console %d", n)
+		}
+		if !a.consoleNamed(st.ConnID, t.title) {
+			break
 		}
 	}
-	t.title = "console"
-	if n > 1 {
-		t.title = fmt.Sprintf("console %d", n)
-	}
-	if st.Title != "" {
+	if st.Title != "" && (!strings.HasPrefix(st.Title, "console") || !a.consoleNamed(st.ConnID, st.Title)) {
 		t.title = st.Title
 	}
 	return t
+}
+
+// consoleNamed reports whether a console of the connection has that title.
+func (a *App) consoleNamed(connID, title string) bool {
+	return a.findTab(func(x Tab) bool {
+		c, ok := x.(*ConsoleTab)
+		return ok && c.connID == connID && c.title == title
+	}) >= 0
 }
 
 func prefsProtected(c *db.Config) bool { return prefs.Protected(c) }
@@ -1105,34 +1114,35 @@ func vsep(gtx C) D {
 
 func (t *ConsoleTab) layoutResults(gtx C) D {
 	th := t.a.th
+	stripW := gtx.Constraints.Max.X
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			return bg(gtx, pal.Header, func(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.Inset{Left: 4, Right: 8}.Layout(gtx, func(gtx C) D {
 					var tabs []layout.FlexChild
-					for i, rs := range t.results {
-						i, rs := i, rs
-						tabs = append(tabs, layout.Rigid(func(gtx C) D {
+					tabs = append(tabs, layout.Flexed(1, func(gtx C) D {
+						d := t.resStrip.layout(gtx, len(t.results), t.resIdx, func(gtx C, i int) D {
+							rs := t.results[i]
 							ic, label := icTable, "Result "+itoa(i+1)
 							c := pal.TextDim
 							switch {
 							case rs.err != nil:
-								ic, c, label = icError, pal.Err, "Error"
+								ic, c, label = icError, pal.Err, "Error "+itoa(i+1)
 							case !rs.isQuery:
 								ic, label = icCommit, "Update "+itoa(i+1)
 							}
 							return t.resTab(gtx, th, &t.resTabs[i], ic, label, c, i == t.resIdx)
-						}))
-					}
-					tabs = append(tabs, layout.Rigid(func(gtx C) D {
-						c := pal.TextDim
-						if len(t.messages) > 0 && t.messages[len(t.messages)-1].isErr {
-							c = pal.Err
-						}
-						return t.resTab(gtx, th, &t.msgTab, icLogs, "Messages", c, t.resIdx >= len(t.results))
+						}, func(gtx C) D {
+							c := pal.TextDim
+							if len(t.messages) > 0 && t.messages[len(t.messages)-1].isErr {
+								c = pal.Err
+							}
+							return t.resTab(gtx, th, &t.msgTab, icLogs, "Messages", c, t.resIdx >= len(t.results))
+						})
+						d.Size.X = max(d.Size.X, gtx.Constraints.Min.X)
+						return d
 					}))
-					tabs = append(tabs, layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }))
 					if rs := t.current(); rs != nil {
 						if rs.isQuery && rs.hasDocs() {
 							tabs = append(tabs, layout.Rigid(func(gtx C) D {
@@ -1147,6 +1157,8 @@ func (t *ConsoleTab) layoutResults(gtx C) D {
 							}))
 						}
 						tabs = append(tabs, layout.Rigid(func(gtx C) D {
+							// the tabs and the buttons come first
+							gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, stripW*2/5)
 							return lbl(gtx, th, fontSans, 11.5, pal.TextDim, rs.summary())
 						}))
 						if rs.isQuery {

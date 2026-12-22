@@ -3,8 +3,12 @@ package ui
 import (
 	"image"
 
+	"gioui.org/io/event"
 	"gioui.org/io/key"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -136,6 +140,73 @@ func upper(s string) string {
 type dialog struct {
 	list  widget.List
 	close widget.Clickable
+	err   string // shown above the footer, whatever the scroll of the body
+}
+
+// hstrip lays items out in a row that scrolls (wheel) when they don't fit;
+// a widget after them always stays visible.
+type hstrip struct {
+	tag      int
+	off      int  // px scrolled
+	overflow bool // in the last frame
+	shown    [3]int
+}
+
+// layout draws n items and tail. Item active is scrolled into view when it
+// changes (or the strip does).
+func (s *hstrip) layout(gtx C, n, active int, item func(gtx C, i int) D, tail layout.Widget) D {
+	full := gtx.Constraints.Max
+	gtx.Constraints.Min = image.Point{}
+	m := op.Record(gtx.Ops)
+	td := tail(gtx)
+	tailCall := m.Stop()
+	avail := max(0, full.X-td.Size.X)
+	calls, xs, h := make([]op.CallOp, n), make([]int, n+1), td.Size.Y
+	for i := range n {
+		g := gtx
+		g.Constraints.Max.X = max(1, avail)
+		m := op.Record(gtx.Ops)
+		d := item(g, i)
+		calls[i] = m.Stop()
+		xs[i+1] = xs[i] + d.Size.X
+		h = max(h, d.Size.Y)
+	}
+	total := xs[n]
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &s.tag, Kinds: pointer.Scroll,
+			ScrollX: pointer.ScrollRange{Min: -1e6, Max: 1e6}, ScrollY: pointer.ScrollRange{Min: -1e6, Max: 1e6}})
+		if !ok {
+			break
+		}
+		if pe, ok := ev.(pointer.Event); ok {
+			s.off += int(pe.Scroll.X + pe.Scroll.Y)
+		}
+	}
+	if now := [3]int{active, total, avail}; now != s.shown {
+		s.shown = now
+		if active >= 0 && active < n {
+			s.off = min(s.off, xs[active])
+			s.off = max(s.off, xs[active+1]-avail)
+		}
+	}
+	s.off = max(0, min(s.off, total-avail))
+	s.overflow = total > avail
+	w := min(total, avail)
+	cl := clip.Rect{Max: image.Pt(w, h)}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &s.tag)
+	for i, c := range calls {
+		if xs[i+1] <= s.off || xs[i] >= s.off+w {
+			continue
+		}
+		o := op.Offset(image.Pt(xs[i]-s.off, 0)).Push(gtx.Ops)
+		c.Add(gtx.Ops)
+		o.Pop()
+	}
+	cl.Pop()
+	o := op.Offset(image.Pt(w, max(0, h-td.Size.Y)/2)).Push(gtx.Ops)
+	tailCall.Add(gtx.Ops)
+	o.Pop()
+	return D{Size: image.Pt(w+td.Size.X, h)}
 }
 
 func (d *dialog) layout(gtx C, th *material.Theme, width unit.Dp, ic *widget.Icon, title string, body, footer layout.Widget) D {
@@ -143,6 +214,9 @@ func (d *dialog) layout(gtx C, th *material.Theme, width unit.Dp, ic *widget.Ico
 	w := min(gtx.Dp(width), gtx.Constraints.Max.X-gtx.Dp(40))
 	gtx.Constraints.Min.X, gtx.Constraints.Max.X = w, w
 	maxH := gtx.Constraints.Max.Y - gtx.Dp(20)
+	if d.err != "" {
+		maxH -= gtx.Dp(44)
+	}
 	return rborder(gtx, pal.Border, pal.Panel, 10, func(gtx C) D {
 		return inset(1).Layout(gtx, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -169,6 +243,22 @@ func (d *dialog) layout(gtx C, th *material.Theme, width unit.Dp, ic *widget.Ico
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
+					if d.err == "" {
+						return D{}
+					}
+					return layout.Inset{Left: 18, Right: 18, Top: 4, Bottom: 8}.Layout(gtx, func(gtx C) D {
+						return layout.Flex{}.Layout(gtx,
+							layout.Rigid(func(gtx C) D { return mdi(gtx, icError, pal.Err, 16) }),
+							layout.Rigid(layout.Spacer{Width: 6}.Layout),
+							layout.Flexed(1, func(gtx C) D {
+								l := material.Body2(th, d.err)
+								l.Color, l.TextSize, l.MaxLines = pal.Err, 12, 2
+								return l.Layout(gtx)
+							}),
+						)
+					})
+				}),
+				layout.Rigid(func(gtx C) D {
 					if footer == nil {
 						return D{}
 					}
@@ -192,7 +282,10 @@ func footerButtons(left layout.Widget, buttons ...layout.Widget) layout.Widget {
 			if left == nil {
 				return D{Size: image.Pt(0, 1)}
 			}
-			return left(gtx)
+			// the whole width: the buttons stay on the right
+			d := left(gtx)
+			d.Size.X = max(d.Size.X, gtx.Constraints.Max.X)
+			return d
 		})}
 		for i, b := range buttons {
 			if i > 0 {
