@@ -50,6 +50,8 @@ type harness struct {
 	ops  op.Ops
 	size image.Point
 	dir  string
+
+	scale float32 // pixels per dp (0 = 1)
 }
 
 func devDir(p ...string) string {
@@ -86,9 +88,29 @@ func newHarness(t *testing.T, conns []db.Config, opts Options) *harness {
 	h.a.start()
 	t.Cleanup(func() {
 		h.a.shutdown()
-		win.Release()
+		h.win.Release()
 	})
 	return h
+}
+
+// setWindow resizes the window to w×ht dp rendered at k pixels per dp (sharp
+// screenshots for the website).
+func (h *harness) setWindow(w, ht, k int) {
+	h.t.Helper()
+	size := image.Pt(w, ht).Mul(k)
+	h.win.Release() // before the new window: it closes the shared EGL display
+	win, err := headless.NewWindow(size.X, size.Y)
+	if err != nil {
+		h.t.Fatalf("headless window at %dx: %v", k, err)
+	}
+	h.win, h.size, h.scale = win, size, float32(k)
+}
+
+func (h *harness) pxPerDp() float32 {
+	if h.scale == 0 {
+		return 1
+	}
+	return h.scale
 }
 
 func (h *harness) frame() {
@@ -97,7 +119,7 @@ func (h *harness) frame() {
 	gtx := layout.Context{
 		Ops:         &h.ops,
 		Now:         time.Now(),
-		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Metric:      unit.Metric{PxPerDp: h.pxPerDp(), PxPerSp: h.pxPerDp()},
 		Constraints: layout.Exact(h.size),
 		Source:      h.r.Source(),
 	}

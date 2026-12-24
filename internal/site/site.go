@@ -10,12 +10,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/png"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	ttemplate "text/template"
+
+	_ "golang.org/x/image/webp"
 
 	"github.com/twoojoo/lumino/internal/db"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/cassandra"
@@ -80,13 +84,13 @@ type data struct {
 	*Page
 	Base      string
 	Name      string
-	Tagline   string
 	Summary   string
 	Repo      string
 	Download  string
 	Features  []feature
 	FAQ       []faq
-	Shots     []shot
+	Showcases []showcase
+	Extras    []extra
 	DBs       []*DBPage
 	Compare   []compareRow
 	DBeaverQA []faq
@@ -136,6 +140,10 @@ func newSite(o Options) (*site, error) {
 		inf := drv.Info()
 		p := &DBPage{Database: d, Port: inf.DefaultPort, Schemes: inf.Schemes, DBLabel: inf.DatabaseLabel}
 		p.Supported, p.Missing = capabilities(inf.Caps)
+		if d.Slug == "mongodb" { // known only once connected, see the adapter's baseCaps
+			p.Supported = append([]string{"Transactions (replica sets, sharded clusters)"}, p.Supported...)
+			p.Missing = p.Missing[1:]
+		}
 		s.dbs = append(s.dbs, p)
 		bySlug[d.Slug] = p
 	}
@@ -155,10 +163,10 @@ func newSite(o Options) (*site, error) {
 	}
 
 	home := &Page{Template: "index.html", Title: "Lumino DB — native open-source database IDE, DBeaver alternative",
-		Description: "Free, native database IDE for PostgreSQL, MySQL, SQLite, SQL Server, Oracle, ClickHouse, Cassandra and more. No Electron, no JVM. Linux, Windows, macOS."}
+		Description: "Free, native database IDE for PostgreSQL, MySQL, SQLite, SQL Server, Oracle, MongoDB, ClickHouse and more. No Electron, no JVM. Linux, Windows, macOS."}
 	home.jsonLD = []any{s.app(home, "", nil), s.website(), faqLD(homeFAQ)}
 	list := &Page{Path: "databases/", Template: "databases.html", Title: "Supported databases — Lumino DB",
-		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, Cassandra, ScyllaDB and Trino.",
+		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Cassandra, Trino and more.",
 		Crumbs:      []Crumb{{"Databases", "databases/"}}}
 	list.jsonLD = []any{s.breadcrumbs(list)}
 	vs := &Page{Path: "lumino-vs-dbeaver/", Template: "dbeaver.html", Title: "Lumino vs DBeaver: a native, lighter DBeaver alternative",
@@ -203,7 +211,7 @@ func capabilities(c db.Capabilities) (yes, no []string) {
 		name string
 		ok   bool
 	}{
-		{"Transactions (auto-commit or manual)", c.Transactions},
+		{"Transactions (auto-commit or manual)", c.Transactions}, // first: see newSite
 		{"Server-enforced read-only sessions", c.ReadOnlyTx},
 		{"Cancel running statements", c.Cancel},
 		{"Row editing in the data grid", c.Insert || c.Update || c.Delete},
@@ -293,7 +301,7 @@ func faqLD(qq []faq) map[string]any {
 func (s *site) render() (map[string][]byte, error) {
 	out := map[string][]byte{}
 	// rel/abs are replaced per page (template functions are resolved at execution)
-	layout, err := template.New("").Funcs(template.FuncMap{"rel": s.abs, "abs": s.abs}).ParseFS(files, "templates/layout.html")
+	layout, err := template.New("").Funcs(template.FuncMap{"rel": s.abs, "abs": s.abs, "dims": dims, "highlight": highlight}).ParseFS(files, "templates/layout.html")
 	if err != nil {
 		return nil, err
 	}
@@ -373,7 +381,22 @@ func (s *site) render() (map[string][]byte, error) {
 	return out, err
 }
 
+// dims returns the width and height attributes of an image of static/img, so
+// pages don't shift while it loads.
+func dims(file string) (template.HTMLAttr, error) {
+	f, err := files.Open("static/img/" + file)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	c, _, err := image.DecodeConfig(f)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", file, err)
+	}
+	return template.HTMLAttr(fmt.Sprintf(`width="%d" height="%d"`, c.Width, c.Height)), nil
+}
+
 func (s *site) data(p *Page, ld template.HTML) data {
-	return data{Page: p, Base: s.base, Name: name, Tagline: tagline, Summary: summary, Repo: RepoURL, Download: DownloadURL,
-		Features: features, FAQ: homeFAQ, Shots: shots, DBs: s.dbs, Compare: dbeaverRows, DBeaverQA: dbeaverFAQ, JSONLD: ld}
+	return data{Page: p, Base: s.base, Name: name, Summary: summary, Repo: RepoURL, Download: DownloadURL,
+		Features: features, FAQ: homeFAQ, Showcases: showcases, Extras: extras, DBs: s.dbs, Compare: dbeaverRows, DBeaverQA: dbeaverFAQ, JSONLD: ld}
 }
