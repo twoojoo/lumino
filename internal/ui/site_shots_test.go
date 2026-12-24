@@ -42,6 +42,7 @@ func TestUISiteScreenshots(t *testing.T) {
 
 	h := newHarness(t, []db.Config{{ID: "shop", Name: "shop", Driver: "sqlite", File: path}}, Options{Connection: "shop"})
 	h.dir = out
+	h.setWindow(1120, 700, 2) // small: shown at about its real size
 	a := h.a
 	h.waitFor("console", func() bool { return h.console() != nil && a.connState("shop").status == stReady })
 	a.sidebar.expand(schemaKey("shop", metaKey{schema: "main"}), true)
@@ -78,7 +79,7 @@ ORDER BY revenue DESC;`)
 	// the first keystroke loads the completion metadata: type again
 	h.waitFor("completion metadata", func() bool { return c.ed.comp != nil || c.cs().completion[metaKey{schema: "main"}] != nil })
 	// columns of an alias
-	q := "SELECT c FROM customers c JOIN orders o ON o.customer_id = c.id"
+	q := "SELECT c\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nWHERE o.total > 100\nORDER BY o.created_at DESC;"
 	c.ed.SetText(q)
 	c.ed.SetCaretOffset(len("SELECT c"))
 	h.typeText(".")
@@ -96,10 +97,10 @@ ORDER BY revenue DESC;`)
 	tt.addRow()
 	r := tt.data.Rows() - 1
 	tt.setText(r, 0, "41", false)
-	tt.setText(r, 1, "Barbara Liskov", false)
-	tt.setText(r, 2, "barbara@example.com", false)
+	tt.setText(r, 1, "Mary Shaw", false)
+	tt.setText(r, 2, "mary.shaw@example.com", false)
 	tt.setText(r, 3, "USA", false)
-	tt.setText(r, 4, "2026-10-17", false)
+	tt.setText(r, 4, "2024-11-11", false)
 	h.settle(300 * time.Millisecond)
 	h.shot("table")
 	tt.review()
@@ -115,6 +116,70 @@ ORDER BY revenue DESC;`)
 	h.waitFor("structure", func() bool { return ot.info != nil })
 	h.settle(300 * time.Millisecond)
 	h.shot("structure")
+
+	// a destructive statement on a protected connection: typed confirmation
+	prot := true
+	stored, _ := a.prefs.Conn("shop")
+	stored.Protected = &prot
+	a.tabIdx = a.findTab(func(x Tab) bool { return x == Tab(c) })
+	c.ed.SetText("DROP TABLE orders;")
+	c.run(false)
+	if cf, ok := a.overlay.(*Confirm); !ok || cf.typeName == "" {
+		t.Fatalf("no typed confirmation: %T", a.overlay)
+	}
+	h.settle(300 * time.Millisecond)
+	h.shot("protected")
+	a.overlay = nil
+}
+
+// TestUISiteMongoScreenshots renders the MongoDB screenshots of the website
+// on the disposable server of scripts/dbs (make site-shots starts it).
+func TestUISiteMongoScreenshots(t *testing.T) {
+	out := os.Getenv("LUMINO_SITE_SHOTS")
+	if out == "" {
+		t.Skip("LUMINO_SITE_SHOTS not set (make site-shots)")
+	}
+	out, _ = filepath.Abs(out)
+	cfg := dbtest.Targets()["mongo"].Config
+	cfg.ID, cfg.Name, cfg.Database, cfg.SavePassword = "shop", "shop", "shop", true
+	conn, err := db.Open(context.Background(), &cfg, db.OpenOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	if err := dbtest.Load(context.Background(), conn, siteMongoFixture()); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newHarness(t, []db.Config{cfg}, Options{Connection: "shop"})
+	h.dir = out
+	h.setWindow(1440, 900, 2)
+	a := h.a
+	h.waitFor("console", func() bool { return h.console() != nil && a.connState("shop").status == stReady })
+	a.openPipeline("shop", db.ObjectRef{Schema: "shop", Name: "orders", Type: db.ObjCollection}, `{status: "shipped"}`)
+	pt := a.activeTab().(*PipelineTab)
+	dl, _ := a.connState("shop").docLanguage()
+	pt.addStage(dl, "$group", `{_id: "$customer.country", orders: {$sum: 1},
+ revenue: {$sum: "$total"}, last: {$max: "$created"}}`)
+	pt.addStage(dl, "$sort", `{revenue: -1}`)
+	h.waitFor("preview", func() bool { return pt.rs != nil && !pt.running && pt.shown == pt.editVer })
+	if pt.err != nil || len(pt.rs.rows) < 4 {
+		t.Fatalf("pipeline preview: %v, %d rows", pt.err, len(pt.rs.rows))
+	}
+	h.settle(300 * time.Millisecond)
+	h.shot("pipeline")
+}
+
+// siteMongoFixture is the orders collection of the pipeline screenshot.
+func siteMongoFixture() string {
+	countries := []string{"Italy", "Netherlands", "Norway", "Germany", "Japan", "Canada"}
+	statuses := []string{"shipped", "paid", "shipped", "pending", "shipped"}
+	var docs []string
+	for i := 0; i < 240; i++ {
+		docs = append(docs, fmt.Sprintf(`{_id: %d, customer: {country: %q}, status: %q, total: %d.5, created: ISODate("2025-%02d-%02dT10:00:00Z")}`,
+			i+1, countries[(i*i+i/7)%len(countries)], statuses[i%len(statuses)], 20+(i*37)%400, i%12+1, i%28+1))
+	}
+	return "db.orders.deleteMany({});\ndb.orders.insertMany([" + strings.Join(docs, ",\n") + "]);"
 }
 
 // siteFixture is a small shop database with plausible data.

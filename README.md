@@ -117,7 +117,7 @@ make db-up      # disposable databases (docker compose, 127.0.0.1:55xxx)
 make run        # dev build: development databases only, settings in .dev/config
 make test       # unit tests
 make test-int   # conformance suite of every adapter + headless UI tests (.dev/shots)
-make site       # website (GitHub Pages) in dist/site; make site-shots renews its screenshots
+make site       # website (GitHub Pages) in dist/site; make site-shots renews its screenshots (Docker, ImageMagick)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to send changes and [SECURITY.md](SECURITY.md) to report a

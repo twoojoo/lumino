@@ -50,9 +50,9 @@ site:
 	go run ./scripts/sitegen -out dist/site
 
 # screenshots of the website (internal/site/static/img), headless, from SQLite
+# and the disposable MongoDB
 site-shots:
-	LUMINO_SITE_SHOTS=$(CURDIR)/internal/site/static/img go test -tags '$(DEV_TAGS),integration' -count=1 \
-		-run TestUISiteScreenshots ./internal/ui/
+	./scripts/site-shots.sh '$(DEV_TAGS),integration'
 
 # ---- release packages (dist/) ----
 

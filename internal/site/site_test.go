@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"encoding/xml"
+	"html"
 	"io/fs"
 	"os"
 	"path"
@@ -43,6 +44,7 @@ var (
 	reCanon  = regexp.MustCompile(`<link rel="canonical" href="([^"]+)">`)
 	reLD     = regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
 	reLink   = regexp.MustCompile(`(?:href|src)="([^"]+)"`)
+	reSrcset = regexp.MustCompile(`srcset="([^"]+)"`)
 	reH1     = regexp.MustCompile(`<h1>`)
 	reLLMURL = regexp.MustCompile(`\]\((https?://[^)]+)\)`)
 )
@@ -131,9 +133,20 @@ func TestLinks(t *testing.T) {
 	}
 	for _, name := range pages {
 		html := read(t, dir, name)
-		for _, m := range reLink.FindAllStringSubmatch(html, -1) {
+		links := reLink.FindAllStringSubmatch(html, -1)
+		for _, m := range reSrcset.FindAllStringSubmatch(html, -1) {
+			for _, c := range strings.Split(m[1], ",") {
+				links = append(links, []string{"", strings.Fields(c)[0]})
+			}
+		}
+		for _, m := range links {
 			u := m[1]
 			switch {
+			case strings.HasPrefix(u, "#"):
+				if !strings.Contains(html, ` id="`+u[1:]+`"`) {
+					t.Errorf("%s: no element for %q", name, u)
+				}
+				continue
 			case strings.HasPrefix(u, DefaultURL):
 				u = strings.TrimPrefix(u, DefaultURL)
 			case strings.Contains(u, "://"):
@@ -252,6 +265,37 @@ func TestScreenshotsExist(t *testing.T) {
 	for _, sh := range shots {
 		if _, err := files.Open("static/img/" + sh.File); err != nil {
 			t.Errorf("screenshot %s missing (make site-shots): %v", sh.File, err)
+		}
+	}
+}
+
+// TestStylesheetFonts: the fonts are served by the site itself.
+func TestStylesheetFonts(t *testing.T) {
+	dir, _ := build(t)
+	css := read(t, dir, "style.css")
+	urls := regexp.MustCompile(`url\("?([^")]+)"?\)`).FindAllStringSubmatch(css, -1)
+	if len(urls) == 0 {
+		t.Fatal("no fonts in style.css")
+	}
+	for _, m := range urls {
+		if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(m[1]))); err != nil {
+			t.Errorf("style.css: %v", err)
+		}
+	}
+}
+
+func TestHighlight(t *testing.T) {
+	got := string(highlight("postgres", "SELECT count(*) FROM t -- a < b\nWHERE x = 'y;'"))
+	want := `<i class="k">SELECT</i> <i class="f">count</i>(*) <i class="k">FROM</i> t <i class="c">-- a &lt; b</i>` +
+		"\n" + `<i class="k">WHERE</i> x = <i class="s">&#39;y;&#39;</i>`
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	// highlighting only adds markup
+	tags := regexp.MustCompile(`<[^>]+>`)
+	for _, d := range databases {
+		if txt := html.UnescapeString(tags.ReplaceAllString(string(highlight(d.Driver, d.Example)), "")); txt != d.Example {
+			t.Errorf("%s: example changed:\n%s", d.Slug, txt)
 		}
 	}
 }
