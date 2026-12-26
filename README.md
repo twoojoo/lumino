@@ -40,7 +40,20 @@ Cassandra / ScyllaDB and Trino — all with pure-Go drivers, all covered by the 
 
 ## Install
 
-Download the latest package from
+One command installs the latest release, and updates it when run again
+([download page](https://twoojoo.github.io/lumino/download/)):
+
+```sh
+curl -fsSL https://twoojoo.github.io/lumino/install.sh | sh     # Linux (x86_64), macOS 12+
+```
+
+```powershell
+irm https://twoojoo.github.io/lumino/install.ps1 | iex          # Windows 10+ (PowerShell)
+```
+
+On Linux it installs in `~/.local` without root, or updates the `.deb`/`.rpm` if that is how Lumino was
+installed. The scripts are [`install.sh`](internal/site/static/install.sh) and
+[`install.ps1`](internal/site/static/install.ps1). The packages are also in
 [Releases](https://github.com/twoojoo/lumino/releases/latest):
 
 | OS | Package |
@@ -49,8 +62,8 @@ Download the latest package from
 | Windows 10+ (x64, ARM64) | portable `.zip` |
 | macOS 12+ (Apple silicon and Intel) | `.dmg` or `.zip` |
 
-Lumino updates itself (Preferences → Updates) and installs only releases whose checksums are signed
-with the Lumino release key; `.deb`/`.rpm` installs are updated through the package manager.
+Lumino updates itself (Preferences → Updates) and installs only releases whose checksums are signed with
+the Lumino release key; for `.deb`/`.rpm` installs the system asks for the administrator password.
 Third-party licenses: `THIRD_PARTY_NOTICES.txt` in every package and release.
 
 ### Verifying a download
@@ -62,7 +75,9 @@ Third-party licenses: `THIRD_PARTY_NOTICES.txt` in every package and release.
 CK1TEM6TZg/WTFIoj/e46uM9J5TtSx7RFQ5P6fUXFGE=
 ```
 
-The self-updater refuses any file that doesn't match a checksum signed with this key. To check by
+The self-updater refuses any file that doesn't match a checksum signed with this key. The install
+scripts refuse any file that doesn't match its checksum; `install.sh` also verifies this
+signature when OpenSSL 3 is available (not with the LibreSSL of macOS), `install.ps1` doesn't. To check by
 hand: `sha256sum -c SHA256SUMS.txt --ignore-missing`, then verify the signature with any ed25519
 tool, e.g. in Python with `cryptography`:
 

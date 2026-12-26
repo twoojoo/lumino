@@ -24,11 +24,13 @@ import (
 type Kind int
 
 const (
-	KindManual   Kind = iota // package manager / read-only location: link only
+	KindManual   Kind = iota // unknown or read-only location: download page only
 	KindAppImage             // $APPIMAGE
 	KindTarball              // linux binary from the tar.gz
 	KindWindows              // portable lumino.exe
 	KindMacApp               // lumino.app bundle
+	KindDeb                  // /usr/bin/lumino of the .deb, updated as root
+	KindRPM                  // same, of the .rpm
 )
 
 // Plan says what an update would replace.
@@ -37,6 +39,9 @@ type Plan struct {
 	Target string // file or .app replaced in place
 	Reason string // why the update is manual
 }
+
+// Packaged reports whether the update asks for the administrator password.
+func (p Plan) Packaged() bool { return p.Kind == KindDeb || p.Kind == KindRPM }
 
 // Detect inspects the running executable.
 func Detect() Plan {
@@ -53,7 +58,7 @@ func Detect() Plan {
 			return writable(Plan{Kind: KindAppImage, Target: ai})
 		}
 		if strings.HasPrefix(exe, "/usr/") || strings.HasPrefix(exe, "/opt/") {
-			return Plan{Reason: "installed by the system package manager: update it with apt/dnf or download the new package"}
+			return packagePlan(exe)
 		}
 		return writable(Plan{Kind: KindTarball, Target: exe})
 	case "windows":
@@ -116,6 +121,12 @@ func Install(ctx context.Context, r *Release, p Plan, progress func(done, total 
 	}
 
 	dir := filepath.Dir(p.Target)
+	if p.Packaged() {
+		if dir, err = os.MkdirTemp("", "lumino-download-"); err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+	}
 	tmp, err := os.CreateTemp(dir, ".lumino-update-*")
 	if err != nil {
 		return err
@@ -148,6 +159,8 @@ func Install(ctx context.Context, r *Release, p Plan, progress func(done, total 
 		return replaceRunningExe(bin, p.Target)
 	case KindMacApp:
 		return replaceApp(tmp.Name(), p.Target)
+	case KindDeb, KindRPM:
+		return installPackage(ctx, p.Kind, tmp.Name(), sums, sig)
 	}
 	return errors.New("unsupported install kind")
 }
@@ -202,17 +215,25 @@ func download(ctx context.Context, url string, f *os.File, sum string, progress 
 		return err
 	}
 	defer resp.Body.Close()
+	return copySum(f, resp.Body, sum, filepath.Base(url), &progressWriter{total: resp.ContentLength, fn: progress})
+}
+
+// copySum copies at most maxDownload bytes and checks their SHA-256.
+func copySum(dst io.Writer, src io.Reader, sum, name string, pw *progressWriter) error {
 	h := sha256.New()
-	pw := &progressWriter{total: resp.ContentLength, fn: progress}
-	n, err := io.Copy(io.MultiWriter(f, h, pw), io.LimitReader(resp.Body, maxDownload+1))
+	ww := []io.Writer{dst, h}
+	if pw != nil {
+		ww = append(ww, pw)
+	}
+	n, err := io.Copy(io.MultiWriter(ww...), io.LimitReader(src, maxDownload+1))
 	if err != nil {
 		return err
 	}
 	if n > maxDownload {
-		return fmt.Errorf("%s is larger than %d MB", filepath.Base(url), maxDownload>>20)
+		return fmt.Errorf("%s is larger than %d MB", name, maxDownload>>20)
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != sum {
-		return fmt.Errorf("checksum mismatch for %s", filepath.Base(url))
+		return fmt.Errorf("checksum mismatch for %s", name)
 	}
 	return nil
 }
@@ -417,7 +438,7 @@ func Restart(p Plan) error {
 			return err
 		}
 		os.Exit(0)
-	case KindAppImage, KindTarball:
+	case KindAppImage, KindTarball, KindDeb, KindRPM:
 		return syscall.Exec(p.Target, append([]string{p.Target}, args...), os.Environ())
 	}
 	return errors.New("restart Lumino to use the new version")

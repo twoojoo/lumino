@@ -758,3 +758,6 @@ func copyText(gtx C, s string) {
 
 // openBrowser opens url with the desktop handler.
 func openBrowser(url string) error { return desktop.Open(url) }
+
+// openURL is openBrowser, replaced in tests.
+var openURL = openBrowser

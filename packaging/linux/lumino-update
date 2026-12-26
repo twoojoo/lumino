@@ -1,0 +1,5 @@
+#!/bin/sh
+# Run as root by pkexec when Lumino updates its own .deb or .rpm: Lumino checks
+# the release signature again and calls the package manager
+# (internal/update/package.go).
+exec /usr/bin/lumino --install-package "$@"

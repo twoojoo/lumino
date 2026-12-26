@@ -20,4 +20,4 @@ Only the latest release receives security fixes; Lumino updates itself to it.
 
 Examples of what we want to hear about: credentials leaking to logs, files or the AI provider;
 bypasses of read-only or protected connections; SSH host key verification flaws; self-update
-installing a release not signed with the Lumino release key.
+installing a release not signed with the Lumino release key; the `.deb`/`.rpm` update helper that runs as root.

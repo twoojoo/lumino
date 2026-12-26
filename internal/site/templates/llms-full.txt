@@ -2,7 +2,7 @@
 
 > {{.Summary}}
 
-Website: {{abs ""}} · Download: {{.Download}} · Source: {{.Repo}} · License: GPL-3.0-or-later
+Website: {{abs ""}} · Download: {{abs "download/"}} · Source: {{.Repo}} · License: GPL-3.0-or-later
 
 ## Features
 {{range .Features}}

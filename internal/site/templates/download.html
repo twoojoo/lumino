@@ -1,0 +1,62 @@
+{{define "content"}}
+<header class="page-head dl-head">
+<h1>Install Lumino</h1>
+<p class="lead">One command installs the latest release. Run it again to update.</p>
+</header>
+
+<div class="os-pick" role="group" aria-label="Operating system" hidden>
+  {{range .Installs}}<button type="button" data-os="{{.OS}}"><svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="{{.Icon}}"/></svg>{{.Name}}</button>
+  {{end}}</div>
+
+<div class="installs">
+{{range .Installs}}<section class="install" id="{{.OS}}">
+  <h2>{{.Name}}</h2>
+  <p>{{.Where}}</p>
+  <div class="cmd"><pre tabindex="0"><code data-prompt="{{if eq .OS "windows"}}&gt;{{else}}${{end}}">{{.Command}}</code></pre><button type="button" class="copy" aria-live="polite" hidden>Copy</button></div>
+  <p class="muted">{{.Note}}</p>
+</section>
+{{end}}</div>
+<p class="muted install-more">The command runs a short script: read it for <a href="{{rel "install.sh"}}">Linux and macOS</a> or
+<a href="{{rel "install.ps1"}}">Windows</a>. It checks the download against the checksums of the release.
+Your connections and settings are kept. If you had
+unpacked an AppImage or a .zip yourself, delete that copy afterwards. Prefer a package? AppImage, .deb, .rpm, .dmg and .zip are on <a href="{{.Releases}}">GitHub</a>.</p>
+
+<script>
+(function () {
+  var pick = document.querySelector(".os-pick");
+  document.querySelectorAll(".install h2").forEach(function (h) { h.hidden = true; }); // the picker names the system
+  var buttons = pick.querySelectorAll("button");
+  // the sections share one place, as tall as the tallest: switching moves nothing
+  document.querySelector(".installs").className += " stacked";
+  function show(os) {
+    document.querySelectorAll(".install").forEach(function (s) { s.style.visibility = s.id === os ? "visible" : "hidden"; });
+    buttons.forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.os === os)); });
+  }
+  // userAgentData is Chromium only; phones and tablets get the Linux tab and can pick
+  var uad = navigator.userAgentData;
+  var ua = (uad && uad.platform || "") + " " + navigator.userAgent;
+  var phone = /android|iphone|ipad|ipod/i.test(ua) || (/mac/i.test(ua) && navigator.maxTouchPoints > 1);
+  show(phone ? "linux" : /windows/i.test(ua) ? "windows" : /mac/i.test(ua) ? "macos" : "linux");
+  pick.hidden = false;
+  buttons.forEach(function (b) { b.addEventListener("click", function () { show(b.dataset.os); }); });
+
+  document.querySelectorAll(".copy").forEach(function (b) {
+    var code = b.parentNode.querySelector("code"), timer;
+    b.hidden = false;
+    function done(text) {
+      b.textContent = text;
+      clearTimeout(timer);
+      timer = setTimeout(function () { b.textContent = "Copy"; }, 2000);
+    }
+    b.addEventListener("click", function () {
+      function select() { // no clipboard access: leave it selected
+        getSelection().selectAllChildren(code);
+        done("Press Ctrl/⌘ C");
+      }
+      if (!navigator.clipboard) return select();
+      navigator.clipboard.writeText(code.textContent).then(function () { done("Copied"); }, select);
+    });
+  });
+})();
+</script>
+{{end}}
