@@ -1,7 +1,8 @@
 // Package update checks GitHub releases for a newer lumino and installs it
 // in place: the AppImage, the tar.gz binary, the portable Windows exe or the
-// macOS app bundle is replaced, then lumino restarts. Package-manager
-// installs (deb/rpm in /usr) only get a link to the release.
+// macOS app bundle is replaced, .deb and .rpm installs go through the package
+// manager as root (package.go), then lumino restarts. Copies that can't be
+// replaced get the DownloadPage.
 //
 // Every download is checked against SHA256SUMS.txt, whose ed25519 signature
 // (SHA256SUMS.txt.sig, made in CI) must verify with PublicKey: a release
@@ -29,6 +30,10 @@ import (
 // also hosts the packages (drafts and prereleases excluded). LUMINO_UPDATE_URL
 // overrides it.
 const DefaultURL = "https://api.github.com/repos/twoojoo/lumino/releases/latest"
+
+// DownloadPage is the page of the website (internal/site) with the command that
+// installs or updates Lumino, the way out when the app can't do it itself.
+const DownloadPage = "https://twoojoo.github.io/lumino/download/"
 
 // PublicKey verifies SHA256SUMS.txt.sig (base64 ed25519 public key; its
 // private half signs releases in CI, secret UPDATE_SIGNING_KEY).
@@ -198,6 +203,11 @@ func assetName(k Kind, version string) string {
 		return fmt.Sprintf("lumino-%s-windows-%s.zip", version, arch)
 	case KindMacApp:
 		return fmt.Sprintf("lumino-%s-macos-universal.zip", version)
+	case KindDeb:
+		return fmt.Sprintf("lumino_%s_%s.deb", version, arch)
+	case KindRPM:
+		a := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[arch]
+		return fmt.Sprintf("lumino-%s-1.%s.rpm", version, a)
 	}
 	return ""
 }

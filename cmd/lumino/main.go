@@ -35,6 +35,14 @@ var version = "dev"
 
 func main() {
 	attachConsole()
+	// root side of the .deb/.rpm update, run by pkexec: nothing else starts
+	if len(os.Args) > 1 && os.Args[1] == update.InstallPackageFlag {
+		if err := update.InstallPackage(os.Args[2:], version); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
 		conn     = flag.String("connection", "", "saved connection to open (name or id)")
 		logLevel = flag.String("log-level", "warn", "debug|info|warn|error")

@@ -148,6 +148,32 @@ pre { background: var(--panel); border: 1px solid var(--line); border-radius: 12
 pre i { font-style: normal; }
 .k { color: var(--kw); } .s { color: var(--str); } .n { color: var(--num); } .f { color: var(--fn); } .c { color: var(--com); } .p { color: var(--par); }
 
+/* download */
+[hidden] { display: none !important; }
+.dl-head { max-width: none; text-align: center; }
+.dl-head p { margin-inline: auto; }
+button { font: inherit; color: var(--text); background: none; border: 0; border-radius: 7px; cursor: pointer; }
+button:hover { color: var(--bright); }
+.os-pick { display: flex; gap: 4px; width: fit-content; margin: 36px auto 0; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; }
+.os-pick button { display: inline-flex; align-items: center; gap: 8px; padding: 7px 18px; font-size: .95rem; font-weight: 500; }
+.os-pick button[aria-pressed="true"] { background: var(--gold); color: var(--on-gold); }
+.installs { max-width: 860px; margin: 0 auto; }
+.install { margin-top: 32px; min-width: 0; text-align: center; }
+.stacked { display: grid; }
+.stacked .install { grid-area: 1 / 1; }
+.install p { margin: 8px 0 0; }
+/* the light of the home page, behind the command */
+.cmd { position: relative; margin: 20px 0 24px; text-align: left; }
+.cmd::before { content: ""; position: absolute; z-index: -1; top: 50%; left: 50%; width: min(1400px, 100vw); height: 620px; translate: -50% -58%; pointer-events: none;
+  background: radial-gradient(50% 50% at 50% 50%, var(--glow), transparent); }
+.cmd::after { content: ""; position: absolute; top: 0; left: 8%; right: 8%; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--gold), transparent); }
+.cmd pre { margin: 0; padding: 28px 130px 28px 28px; font-size: 1.08rem; box-shadow: var(--shadow); }
+.cmd code::before { content: attr(data-prompt) " "; color: var(--fn); user-select: none; }
+.cmd .copy { position: absolute; top: 50%; right: 18px; translate: 0 -50%; padding: 8px 18px; font-size: .95rem; font-weight: 600; background: var(--gold); color: var(--on-gold); }
+.cmd .copy:hover { opacity: .86; }
+.install-more { margin: 40px auto 0; max-width: 760px; text-align: center; }
+
 footer { padding: 48px 0 56px; }
 footer { margin-top: clamp(80px, 11vw, 144px); border-top: 1px solid var(--line); }
 footer .wrap { display: grid; grid-template-columns: auto 1fr; gap: 24px 48px; align-items: center; }
@@ -171,6 +197,9 @@ footer .muted { grid-column: 1 / -1; font-size: .85rem; max-width: 90ch; }
   .shows figure { padding: 20px 12px; }
   /* keep the window readable: show its left part at a larger size */
   .stage { width: auto; margin-inline: 20px 0; }
+  .os-pick button { padding: 7px 13px; }
+  .cmd pre { padding: 22px 22px 76px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmd .copy { top: auto; bottom: 18px; translate: none; }
   .stage img { width: 760px; max-width: none; border-radius: 12px 0 0 12px; }
   .facts div, .facts div:first-child { padding: 14px 0; border: 0; }
   .facts div + div { border-top: 1px solid var(--line); }

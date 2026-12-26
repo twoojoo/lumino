@@ -38,7 +38,7 @@ import (
 const (
 	DefaultURL  = "https://twoojoo.github.io/lumino/"
 	RepoURL     = "https://github.com/twoojoo/lumino"
-	DownloadURL = "https://github.com/twoojoo/lumino/releases/latest"
+	releasesURL = RepoURL + "/releases/latest"
 	licenseURL  = "https://www.gnu.org/licenses/gpl-3.0.html"
 )
 
@@ -86,7 +86,8 @@ type data struct {
 	Name      string
 	Summary   string
 	Repo      string
-	Download  string
+	Releases  string // packages on GitHub
+	Installs  []install
 	Features  []feature
 	FAQ       []faq
 	Showcases []showcase
@@ -173,7 +174,11 @@ func newSite(o Options) (*site, error) {
 		Description: "Lumino vs DBeaver Community Edition: runtime, drivers, supported databases, large results, production safety. What each does better.",
 		Crumbs:      []Crumb{{"Lumino vs DBeaver", "lumino-vs-dbeaver/"}}}
 	vs.jsonLD = []any{s.breadcrumbs(vs), faqLD(dbeaverFAQ)}
-	s.pages = []*Page{home, list, vs}
+	dl := &Page{Path: "download/", Template: "download.html", Title: "Download Lumino DB for Linux, macOS and Windows",
+		Description: "Install or update Lumino with one command on Linux, macOS or Windows. Free and open source, checksums verified, no administrator rights needed.",
+		Crumbs:      []Crumb{{"Download", "download/"}}}
+	dl.jsonLD = []any{s.breadcrumbs(dl)}
+	s.pages = []*Page{home, dl, list, vs}
 	for _, d := range s.dbs {
 		p := &Page{Path: "databases/" + d.Slug + "/", Template: "database.html", Title: d.Title, Description: d.Description, DB: d,
 			Crumbs: []Crumb{{"Databases", "databases/"}, {d.Name, "databases/" + d.Slug + "/"}}}
@@ -256,8 +261,8 @@ func (s *site) app(p *Page, suffix string, featureList []string) map[string]any 
 		"operatingSystem":        "Linux, Windows 10+, macOS 12+",
 		"offers":                 map[string]any{"@type": "Offer", "price": "0", "priceCurrency": "USD"},
 		"license":                licenseURL,
-		"downloadUrl":            DownloadURL,
-		"installUrl":             DownloadURL,
+		"downloadUrl":            s.abs("download/"),
+		"installUrl":             s.abs("download/"),
 		"image":                  s.abs("img/logo.png"),
 		"screenshot":             shotURLs,
 		"isAccessibleForFree":    true,
@@ -397,6 +402,6 @@ func dims(file string) (template.HTMLAttr, error) {
 }
 
 func (s *site) data(p *Page, ld template.HTML) data {
-	return data{Page: p, Base: s.base, Name: name, Summary: summary, Repo: RepoURL, Download: DownloadURL,
+	return data{Page: p, Base: s.base, Name: name, Summary: summary, Repo: RepoURL, Releases: releasesURL, Installs: installs(s.base),
 		Features: features, FAQ: homeFAQ, Showcases: showcases, Extras: extras, DBs: s.dbs, Compare: dbeaverRows, DBeaverQA: dbeaverFAQ, JSONLD: ld}
 }

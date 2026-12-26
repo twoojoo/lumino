@@ -29,6 +29,7 @@ depends:
 # Vulkan is loaded at runtime when available (GPU backend), OpenGL ES otherwise
 recommends:
   - libvulkan1
+  - pkexec | policykit-1 # updates from the app
 overrides:
   rpm:
     depends:
@@ -45,9 +46,18 @@ overrides:
       - libXfixes
     recommends:
       - vulkan-loader
+      - polkit
 contents:
   - src: ${DIST}/linux-${ARCH}/lumino
     dst: /usr/bin/lumino
+  - src: packaging/linux/lumino-update
+    dst: /usr/lib/lumino/lumino-update
+    file_info:
+      mode: 0755
+  - src: packaging/linux/io.github.twoojoo.lumino.policy
+    dst: /usr/share/polkit-1/actions/io.github.twoojoo.lumino.policy
+    file_info:
+      mode: 0644
   - src: ${DIST}/THIRD_PARTY_NOTICES.txt
     dst: /usr/share/doc/lumino/THIRD_PARTY_NOTICES.txt
   - src: packaging/linux/lumino.desktop

@@ -127,6 +127,14 @@ jobs:
           Start-Sleep -Seconds 15
           if ($p.HasExited) { throw "lumino exited early with $($p.ExitCode)" }
           Stop-Process -Id $p.Id
+      # twice: a fresh install, then an update (of the published release)
+      - name: website install script
+        shell: powershell
+        run: |
+          1..2 | ForEach-Object { Get-Content -Raw internal/site/static/install.ps1 | Invoke-Expression }
+          $exe = "$env:LOCALAPPDATA\Programs\Lumino\lumino.exe"
+          if (-not (Test-Path $exe)) { throw "$exe is missing" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Lumino.lnk")) { throw "no Start menu entry" }
       - uses: actions/upload-artifact@v4
         with:
           name: lumino-windows
@@ -179,6 +187,11 @@ jobs:
           sleep 15
           kill -0 $pid || { wait $pid; echo "lumino exited early with $?"; exit 1; }
           kill $pid
+      # twice: a fresh install, then an update (of the published release)
+      - name: website install script
+        run: |
+          for _ in 1 2; do sh < internal/site/static/install.sh; done
+          codesign --verify --verbose /Applications/Lumino.app
       - uses: actions/upload-artifact@v4
         with:
           name: lumino-macos

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"time"
@@ -118,13 +119,23 @@ func (d *UpdateDialog) install() {
 		})
 		a.post(func() {
 			u.downloading = false
-			if err != nil {
+			switch {
+			case errors.Is(err, update.ErrNoPrompt):
+				d.openPage() // the command asks for the password in the terminal
+				u.err = err.Error() + ". The download page has the command that updates " + AppName + "."
+			case err != nil:
 				u.err = err.Error()
-				return
+			default:
+				u.ready = true
 			}
-			u.ready = true
 		})
 	}()
+}
+
+func (d *UpdateDialog) openPage() {
+	if err := openURL(update.DownloadPage); err != nil {
+		d.app.flash("open browser: "+err.Error(), true)
+	}
 }
 
 func (d *UpdateDialog) restart() {
@@ -139,14 +150,12 @@ func (d *UpdateDialog) restart() {
 func mb(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/(1<<20)) }
 
 func (d *UpdateDialog) Layout(gtx C) D {
-	a, th, u := d.app, d.app.th, &d.app.upd
+	th, u := d.app.th, &d.app.upd
 	if d.laterBtn.Clicked(gtx) {
 		d.done = true
 	}
 	if d.pageBtn.Clicked(gtx) {
-		if err := openBrowser(u.rel.PageURL); err != nil {
-			a.flash("open browser: "+err.Error(), true)
-		}
+		d.openPage()
 	}
 	auto := u.plan.Kind != update.KindManual
 	if d.installBtn.Clicked(gtx) && auto && !u.downloading && !u.ready {
@@ -190,13 +199,17 @@ func (d *UpdateDialog) Layout(gtx C) D {
 						case u.err != "":
 							msg, c = "Update failed: "+u.err, pal.Err
 						case u.ready:
-							msg, c = "Installed. Restart "+AppName+" to use "+u.rel.Version+" (shells and port-forwards are closed; pinned forwards reopen).", pal.Ok
+							msg, c = "Installed. Restart "+AppName+" to use "+u.rel.Version+" (open transactions are rolled back).", pal.Ok
+						case u.downloading && u.total > 0 && u.done == u.total && u.plan.Packaged():
+							msg = "Installing… Your system asks for the administrator password."
 						case u.downloading && u.total > 0:
 							msg = fmt.Sprintf("Downloading… %s / %s", mb(u.done), mb(u.total))
 						case u.downloading:
 							msg = "Downloading… " + mb(u.done)
 						case !auto:
 							msg = u.plan.Reason
+						case u.plan.Packaged():
+							msg = "The download is verified (signed checksums), then your system asks for the password to update the package."
 						default:
 							msg = "The download is verified (signed checksums) before it replaces this copy."
 						}
@@ -208,7 +221,10 @@ func (d *UpdateDialog) Layout(gtx C) D {
 				layout.Rigid(func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D {
-							return pillButton(gtx, th, &d.pageBtn, icOpen, "Release page", pal.Text, pal.Hover)
+							if !auto || u.ready { // the main button opens it, or nothing is left to do
+								return D{}
+							}
+							return pillButton(gtx, th, &d.pageBtn, icOpen, "Download page", pal.Text, pal.Hover)
 						}),
 						layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 0)} }),
 						layout.Rigid(func(gtx C) D {
@@ -220,11 +236,11 @@ func (d *UpdateDialog) Layout(gtx C) D {
 							case u.ready:
 								return pillButton(gtx, th, &d.restartBtn, icRestart, "Restart now", pal.OnAccent, pal.Accent)
 							case !auto:
-								return D{}
+								return pillButton(gtx, th, &d.pageBtn, icOpen, "Update", pal.OnAccent, pal.Accent)
 							case u.downloading:
-								return pillButton(gtx, th, &d.installBtn, icDownload, "Downloading…", pal.TextDim, pal.Hover)
+								return pillButton(gtx, th, &d.installBtn, icDownload, "Updating…", pal.TextDim, pal.Hover)
 							}
-							return pillButton(gtx, th, &d.installBtn, icDownload, "Update now", pal.OnAccent, pal.Accent)
+							return pillButton(gtx, th, &d.installBtn, icDownload, "Update", pal.OnAccent, pal.Accent)
 						}),
 					)
 				}),
