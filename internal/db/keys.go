@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 )
 
@@ -123,6 +124,9 @@ type Message struct {
 	Time    time.Time
 	Subject string // channel, subject
 	Payload any    // string or []byte; for logs of fields, a JSON object
+	Headers [][2]string
+	Reply   string // where the sender waits for an answer
+	Lost    int64  // live messages dropped before this one: they came too fast
 }
 
 // LogQuery selects messages of a log.
@@ -130,6 +134,8 @@ type LogQuery struct {
 	From, To string // ids or dates, "" = open end
 	Oldest   bool   // oldest first (default: newest first)
 	Limit    int
+	// Subject narrows the messages (LogTraits.Subjects), wildcards allowed.
+	Subject string
 }
 
 // LogConsumer is a group of consumers (or a durable consumer) of a log.
@@ -139,6 +145,10 @@ type LogConsumer struct {
 	Consumers int64
 	Pending   int64 // delivered, not acknowledged
 	Lag       int64 // not delivered yet, -1 = unknown
+	State     string
+	// Redelivered counts the pending messages delivered more than once
+	// (LogTraits.NoPending: the only trace of them).
+	Redelivered int64
 }
 
 // PendingMessage was delivered to a consumer and not acknowledged.
@@ -162,6 +172,140 @@ type MessageLog interface {
 	LogStatement(op, log string, args ...string) (string, error)
 	PositionHint() string // syntax of LogQuery.From
 }
+
+// LogTraits says how the logs of a database differ from the basic ones:
+// entries made of fields, without subjects, read by groups whose pending
+// messages can be listed.
+type LogTraits struct {
+	// Consumer names a LogConsumer ("consumer"; "" = "consumer group").
+	Consumer string
+	// Subjects: messages have a subject and headers, and any payload.
+	Subjects bool
+	// NoPending: LogPending can't list the messages; the reason.
+	NoPending string
+	// Ops are the statements of LogStatement available besides the basic
+	// ones or instead of them: purge (subject, up to position, messages to
+	// keep), pauseConsumer (name, until), resumeConsumer (name).
+	Ops []string
+	// Missing are the basic statements that aren't available.
+	Missing []string
+}
+
+// LogDescriber is implemented by a MessageLog with traits of its own.
+type LogDescriber interface{ LogTraits() LogTraits }
+
+// ConfigInfo describes an object managed through a configuration: a log,
+// a consumer, a key space, a blob store.
+type ConfigInfo struct {
+	Facts   [][2]string
+	Config  string // JSON, as ConfigStatement takes it
+	Warning string
+}
+
+// Kinds of configured objects.
+const (
+	ConfigLog      = "log"
+	ConfigConsumer = "consumer"
+	ConfigKeys     = "keys"
+	ConfigBlobs    = "blobs"
+)
+
+// ConfigAdmin is implemented by connections whose logs, consumers, key
+// spaces and blob stores are created and changed through a configuration.
+type ConfigAdmin interface {
+	// ReadConfig describes an object; parent is the log of a consumer.
+	ReadConfig(ctx context.Context, kind, parent, name string) (*ConfigInfo, error)
+	// ConfigTemplate is the configuration of a new object.
+	ConfigTemplate(kind string) string
+	// ConfigStatement creates an object, or changes it (edit).
+	ConfigStatement(kind, parent, name, config string, edit bool) (string, error)
+	// ConfigHint documents the settings worth knowing.
+	ConfigHint(kind string) string
+}
+
+// SubjectFollower is implemented by a MessageLog that can follow the
+// messages of some subjects only.
+type SubjectFollower interface {
+	FollowSubject(ctx context.Context, db, log, subject string, ready func(), fn func(Message)) error
+}
+
+// MessagePublisher builds the statement publishing a message with its
+// headers; stored: a log must confirm that it stored it.
+type MessagePublisher interface {
+	MessageStatement(m Message, stored bool) (string, error)
+}
+
+// Requester sends requests and receives their answers.
+type Requester interface {
+	// Request publishes m and hands out up to limit answers, until wait is
+	// over.
+	Request(ctx context.Context, m Message, wait time.Duration, limit int, fn func(Message)) error
+}
+
+// KeyRevision is a past or present value of a key.
+type KeyRevision struct {
+	Revision string
+	Time     time.Time
+	Op       string // "put", "delete"…
+	Value    any    // nil for deletions
+	Size     int64
+}
+
+// KeyHistorian is implemented by key-value stores keeping old values.
+type KeyHistorian interface {
+	// KeyHistory lists the revisions kept of a key, the last one first.
+	KeyHistory(ctx context.Context, db, key string) ([]KeyRevision, error)
+}
+
+// KeySpaceTraits says what can't be done in a key space, and why ("" = it
+// can).
+type KeySpaceTraits struct {
+	NoRename string
+	NoTTL    string
+	TTLNote  string // about the expirations accepted
+	// Deleted is what deleting keys leaves ("" = nothing).
+	Deleted string
+	Stored  string // where the sizes are measured ("" = "in memory")
+}
+
+// KeySpaceDescriber is implemented by key-value stores whose databases
+// have settings limiting the edits.
+type KeySpaceDescriber interface {
+	KeySpaceTraits(ctx context.Context, db string) (KeySpaceTraits, error)
+}
+
+// KeyPurger deletes keys with their history (KeyBrowser.DeleteKeys keeps
+// it).
+type KeyPurger interface {
+	PurgeKeys(ctx context.Context, db string, keys []string, progress func(int64)) (int64, error)
+}
+
+// Blob is an object (a file) of a BlobStore.
+type Blob struct {
+	Name, Description string
+	Size              int64
+	Time              time.Time
+	Digest            string
+	Link              string // the object it points to ("" = it has content)
+	Headers           [][2]string
+	Metadata          [][2]string
+	Chunks            int64
+}
+
+// BlobStore is implemented by connections storing files.
+type BlobStore interface {
+	// ListBlobs hands out the objects of a store in pages.
+	ListBlobs(ctx context.Context, store string, fn func([]Blob) error) error
+	// ReadBlob writes the content of an object, checking its digest: an
+	// error means that what was written can't be trusted.
+	ReadBlob(ctx context.Context, store, name string, w io.Writer, progress func(int64)) error
+	// WriteBlob stores an object; without replace it must not exist.
+	WriteBlob(ctx context.Context, store string, b Blob, r io.Reader, replace bool, progress func(int64)) error
+	DeleteBlobStatement(store, name string) string
+}
+
+// ErrBlobExists is returned by WriteBlob for names already used.
+var ErrBlobExists = errors.New("an object with this name exists")
 
 // LiveChannel is a channel with subscribers.
 type LiveChannel struct {
@@ -188,7 +332,12 @@ type ServerMonitor interface {
 	Operations(ctx context.Context, all bool) ([]Operation, error)
 }
 
-// OperationKiller builds the statement ending an operation.
+// OperationTitles names the columns of the operations of a ServerMonitor:
+// id, op, namespace, seconds, client, description, command.
+type OperationTitles interface{ OperationTitles() []string }
+
+// OperationKiller builds the statement ending an operation ("" = the user
+// of the connection can't).
 type OperationKiller interface {
 	KillStatement(id string) string
 }

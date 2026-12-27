@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
+	"github.com/twoojoo/lumino/internal/db/cmdlang"
 	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
@@ -81,7 +82,7 @@ func TestSplit(t *testing.T) {
 	}
 	// tokens cover the text exactly
 	at := 0
-	for _, k := range tokens(src) {
+	for _, k := range words.Tokens(src) {
 		if k.Start != at || k.End <= k.Start {
 			t.Fatalf("token %+v at %d", k, at)
 		}
@@ -90,7 +91,7 @@ func TestSplit(t *testing.T) {
 	if at != len(src) {
 		t.Fatalf("tokens end at %d of %d", at, len(src))
 	}
-	ts, _ := lexLine("CONFIG SET maxmemory 100", lexState{})
+	ts, _ := words.LexLine("CONFIG SET maxmemory 100", cmdlang.State{})
 	if ts[0].Kind != sqlx.TWord || ts[2].Kind != sqlx.TWord || ts[4].Kind == sqlx.TWord || ts[6].Kind != sqlx.TNumber {
 		t.Fatalf("%+v", ts)
 	}

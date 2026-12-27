@@ -1,6 +1,6 @@
 module github.com/twoojoo/lumino
 
-go 1.27
+go 1.27.0
 
 require (
 	gioui.org v0.10.3
@@ -16,6 +16,9 @@ require (
 	github.com/mattn/go-runewidth v0.0.21
 	github.com/microsoft/go-mssqldb v1.12.0
 	github.com/nakagami/firebirdsql v0.9.24
+	github.com/nats-io/nats.go v1.56.0
+	github.com/nats-io/nkeys v0.5.1
+	github.com/nats-io/nuid v1.0.1
 	github.com/openai/openai-go/v3 v3.71.1
 	github.com/redis/go-redis/v9 v9.24.1
 	github.com/sijms/go-ora/v2 v2.9.1-0.20261007082003-62f8a42fe821

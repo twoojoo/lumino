@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,6 +78,8 @@ type Info struct {
 	// Choices are connection parameters the form offers as a choice
 	// among values (stored in Config.Params).
 	Choices []Choice
+	// Params are text parameters the form has a field for.
+	Params []ParamField
 }
 
 // Choice is a connection parameter picked among Values (Values[0] is the
@@ -84,6 +87,39 @@ type Info struct {
 type Choice struct {
 	Param, Label, Hint string
 	Values, Labels     []string
+	// Secrets name what the password field holds for each value ("" =
+	// "Password", "-" = nothing: the field is hidden).
+	Secrets []string
+}
+
+// ParamField is a connection parameter with a field in the form.
+type ParamField struct {
+	Param, Label, Hint string
+	// When shows the field only for some values of a Choice.
+	When map[string][]string
+}
+
+// SecretLabel names the secret a connection asks for: the password, or
+// what its choices say.
+func (i Info) SecretLabel(param func(string) string) string {
+	for _, c := range i.Choices {
+		for k, v := range c.Values {
+			if v == param(c.Param) && k < len(c.Secrets) && c.Secrets[k] != "" {
+				return c.Secrets[k]
+			}
+		}
+	}
+	return "Password"
+}
+
+// Shown reports whether the field is shown with these parameters.
+func (f ParamField) Shown(param func(string) string) bool {
+	for k, vs := range f.When {
+		if !slices.Contains(vs, param(k)) {
+			return false
+		}
+	}
+	return true
 }
 
 // Has reports whether the connection form shows f.

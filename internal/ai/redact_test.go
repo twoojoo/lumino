@@ -3,6 +3,8 @@ package ai
 import (
 	"strings"
 	"testing"
+
+	"github.com/twoojoo/lumino/internal/db"
 )
 
 func TestRedactText(t *testing.T) {
@@ -38,9 +40,36 @@ func TestTextToolCalls(t *testing.T) {
 
 func TestSensitiveColumn(t *testing.T) {
 	for name, want := range map[string]bool{"password": true, "requirepass": true, "masterauth": true, "primaryauth": true, "tls-key-file-pass": true,
-		"tls-client-key-file-pass": true, "api_key": true, "author": false, "authority": false, "passenger": false, "compass": false, "maxmemory": false, "tls-auth-clients": true} {
+		"tls-client-key-file-pass": true, "api_key": true, "user.pass.1": true, "Authorization": true, "app.jwt": true, "nkey": true, "seeds": false, "author": false, "authority": false, "passenger": false, "compass": false, "maxmemory": false, "tls-auth-clients": true} {
 		if SensitiveColumn(name) != want {
 			t.Errorf("%s: %v", name, !want)
 		}
+	}
+}
+
+func TestRedactCell(t *testing.T) {
+	const seed = "SUACSSL3UAHUDXKFSNVUZRF5UHPMWZ6BFDTJ7M6USDXIEDNPPQYYYCU3VY"
+	for _, v := range []any{
+		`{"user": "ada", "a": [{"b": {"password": "leak"}}]}`,
+		`{"user": "ada", "body": "{\"token\": \"leak\"}"}`,
+		`{"user": "ada", "headers": [{"name": "Authorization", "value": "leak"}]}`,
+		`{"user": "ada", "Authorization": ["leak", "leak2"], "n": 12345678901234567890}`,
+		"{\"user\": \"ada\"}\n{\"secret\": {\"x\": \"leak\"}}",
+		[]byte(`{"user": "ada", "api_key": "leak"}`),
+	} {
+		got := redactCell(v, db.KindText)
+		if strings.Contains(got, "leak") || !strings.Contains(got, "ada") {
+			t.Errorf("%s → %s", v, got)
+		}
+	}
+	for _, v := range []any{seed, "ada -----BEGIN USER NKEY SEED-----\n" + seed + "\n------END USER NKEY SEED------", append([]byte{0, 0xff}, []byte("a secret in a binary")...)} {
+		if got := redactCell(v, db.KindText); strings.Contains(got, seed) || strings.Contains(got, "secret") || strings.Contains(got, "736563726574") {
+			t.Error(got)
+		}
+	}
+	// nothing to hide: as it was
+	const plain = `{"b": 1,  "a": "x"}`
+	if got := redactCell(plain, db.KindText); got != plain {
+		t.Error(got)
 	}
 }

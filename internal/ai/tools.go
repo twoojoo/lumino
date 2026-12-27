@@ -176,7 +176,7 @@ func (t *Tools) Run(ctx context.Context, call ToolCall) (string, error) {
 			}
 			b.WriteByte('\n')
 		}
-		return clip(b.String()), nil
+		return clip(RedactText(b.String())), nil
 	case "describe_table":
 		ref, err := t.findObject(ctx, t.schema(a.Schema), a.Table)
 		if err != nil {
@@ -186,7 +186,7 @@ func (t *Tools) Run(ctx context.Context, call ToolCall) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return clip(describeTable(info)), nil
+		return clip(RedactText(describeTable(info))), nil
 	case "get_ddl":
 		ref, err := t.findObject(ctx, t.schema(a.Schema), a.Name)
 		if err != nil {
@@ -364,7 +364,7 @@ func (t *Tools) query(ctx context.Context, sql string, limit int) (string, error
 			case all || SensitiveColumn(cols[i].Name) || hide && i != field:
 				cells[i] = redacted
 			default:
-				cells[i] = RedactText(db.CellText(v, cols[i].Kind))
+				cells[i] = redactCell(v, cols[i].Kind)
 				if len(cells[i]) > 200 {
 					cells[i] = cells[i][:200] + "…"
 				}

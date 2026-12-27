@@ -39,12 +39,19 @@ sshkey() {
   chmod 644 "$dev/ssh/"*.pub
 }
 
+# natskeys are the nkey and the JWT chain of nats-secure.
+natskeys() {
+  [ -f "$dev/nats/user.creds" ] && return
+  go run ./natskeys "$dev/nats"
+}
+
 case "${1:-up}" in
   up)
     shift || true
     certs
     mongokey
     sshkey
+    natskeys
     docker compose up -d --wait --wait-timeout 600 "$@" 2>&1 | grep -v "Waiting" || true
     docker compose ps --format 'table {{.Service}}\t{{.Status}}'
     ;;
