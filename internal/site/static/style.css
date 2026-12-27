@@ -77,21 +77,21 @@ main > .hero { margin-top: 0; padding: clamp(40px, 6vw, 80px) 0 10px; text-align
   background: linear-gradient(90deg, transparent, var(--gold), transparent); }
 .stage img { width: 100%; border-radius: 12px; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
 
-/* database names scrolling between the hero and the window */
-main > .names { margin-top: clamp(36px, 4.5vw, 60px); position: relative; display: flex; align-items: center; }
-.belt { flex: 1; min-width: 0; display: flex; overflow: hidden; padding: 6px 0;
+/* database names between the hero and the window: two rows in opposite directions */
+main > .names { margin-top: clamp(36px, 4.5vw, 60px); position: relative; display: grid; gap: 8px; align-items: center; }
+.belt { min-width: 0; display: flex; overflow: hidden; padding: 4px 0;
   mask-image: linear-gradient(90deg, transparent 44px, #000 calc(44px + 9%), #000 calc(91% - 44px), transparent calc(100% - 44px)); }
-.belt ul { flex: none; min-width: 100vw; display: flex; justify-content: space-around; list-style: none; margin: 0; padding: 0;
-  font-size: 1.3rem; font-weight: 500; letter-spacing: -.015em; white-space: nowrap; animation: belt 70s linear infinite; }
-.belt li { display: flex; align-items: center; }
-.belt li::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--gold); opacity: .7; margin: 0 24px; }
-.belt a { color: var(--dim); text-decoration: none; }
+.belt ul { flex: none; display: flex; list-style: none; margin: 0; padding: 0;
+  font-size: 1.15rem; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; animation: belt 40s linear infinite; }
+.belt.back ul { animation-direction: reverse; }
+.belt li { margin-right: 44px; }
+.belt a { color: var(--text); text-decoration: none; }
 .belt a:hover, .belt a:focus-visible { color: var(--bright); }
 .belt a:focus-visible { outline-offset: 1px; }
-.belt:hover ul, .belt:focus-within ul, .names:has(:checked) ul { animation-play-state: paused; }
+.names:has(.belt:hover, .belt :focus-visible, :checked) .belt ul { animation-play-state: paused; }
 @keyframes belt { to { transform: translateX(-100%); } }
 /* pause / play */
-.hold { position: absolute; right: 8px; display: grid; }
+.hold { position: absolute; right: 8px; top: 50%; translate: 0 -50%; display: grid; }
 .hold input { appearance: none; width: 32px; height: 32px; margin: 0; cursor: pointer; display: grid; place-items: center; color: var(--dim); }
 .hold input:hover { color: var(--bright); }
 .hold input::before { content: ""; width: 10px; height: 12px; border-inline: 3px solid currentColor; }
@@ -99,7 +99,8 @@ main > .names { margin-top: clamp(36px, 4.5vw, 60px); position: relative; displa
 @media (prefers-reduced-motion: reduce) {
   .belt { mask-image: none; max-width: 1000px; margin: 0 auto; padding: 0 20px; }
   .belt ul { animation: none; flex: 1; min-width: 0; flex-wrap: wrap; justify-content: center; }
-  .belt li:last-child::after, .belt ul + ul, .hold { display: none; }
+  .belt li { margin: 0 16px; }
+  .belt ul + ul, .hold { display: none; }
 }
 
 .shows { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(64px, 8vw, 104px) 32px; }

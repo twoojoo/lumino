@@ -10,12 +10,14 @@
   <p class="muted">Linux: AppImage, .deb, .rpm, .tar.gz · Windows 10+: x64 and ARM64 · macOS 12+: Apple silicon and Intel</p>
 </section>
 
-{{/* names, not logos: most vendors don't allow their logo here. The second
-     list only makes the loop seamless. */}}<section class="names" aria-label="Supported databases">
+{{/* names, not logos: most vendors don't allow their logo here. Each row
+     repeats its list to fill wide windows and make the loop seamless. */}}<section class="names" aria-label="Supported databases">
   <div class="belt">
-    <ul>{{range .DBs}}<li><a href="{{rel (print "databases/" .Slug "/")}}">{{.Name}}</a></li>{{end}}</ul>
-    <ul aria-hidden="true">{{range .DBs}}<li><a href="{{rel (print "databases/" .Slug "/")}}" tabindex="-1">{{.Name}}</a></li>{{end}}</ul>
-  </div>
+    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 0 8}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+    {{end}}</div>
+  <div class="belt back">
+    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 8}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+    {{end}}</div>
   <label class="hold"><input type="checkbox" aria-label="Pause the moving list"></label>
 </section>
 
