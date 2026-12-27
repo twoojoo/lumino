@@ -113,6 +113,11 @@ const (
 	ObjCollection ObjectType = "collection"
 	// ObjKeys is a group of keys: a pattern (key-value stores).
 	ObjKeys ObjectType = "keys"
+	// Objects opened in views of their own (MessageLog, KeyBrowser with
+	// the object as database, BlobStore).
+	ObjStream    ObjectType = "stream"
+	ObjBucket    ObjectType = "bucket"
+	ObjBlobStore ObjectType = "object store"
 )
 
 // Plural is the folder title of a type in the navigation tree.
@@ -140,6 +145,12 @@ func (t ObjectType) Plural() string {
 		return "Packages"
 	case ObjCollection:
 		return "Collections"
+	case ObjStream:
+		return "Streams"
+	case ObjBucket:
+		return "Key-value buckets"
+	case ObjBlobStore:
+		return "Object stores"
 	}
 	return string(t)
 }

@@ -8,7 +8,7 @@ const (
 	name    = "Lumino"
 	summary = "Lumino is a free, open-source (GPL-3.0) database IDE for Linux, Windows and macOS, written in Go " +
 		"with a GPU-rendered native UI: no Electron, no JVM. It connects to PostgreSQL, MySQL, MariaDB, SQLite, " +
-		"SQL Server, Oracle, ClickHouse, MongoDB, Redis, Cassandra, Trino and more with built-in pure-Go drivers."
+		"SQL Server, Oracle, ClickHouse, MongoDB, Redis, NATS, Cassandra, Trino and more with built-in pure-Go drivers."
 )
 
 type feature struct{ Title, Text string }
@@ -21,6 +21,7 @@ var features = []feature{
 	{"Table editing", "Server-side WHERE and ORDER BY, inline insert/update/delete, a review of the generated SQL, transactional save. Structure (columns, indexes, keys, constraints, triggers) and DDL."},
 	{"MongoDB, natively", "A mongosh console with JavaScript, table, tree and JSON views, document editing by path with BSON types kept, an aggregation pipeline builder with live preview, explain, index advisor and change streams."},
 	{"Redis, Valkey and Dragonfly", "A key browser that scans without blocking the server, editors for every type with conflict detection, streams with consumer groups, live Pub/Sub, a redis-cli console with completion, server activity and memory analysis. Cluster and Sentinel included."},
+	{"NATS and JetStream", "Messages of a stream read without consuming them, consumers with their state, key-value buckets with the history of every key, object stores, live subjects with wildcards, publish and request, a console with the syntax of the nats CLI and server activity."},
 	{"Safe on production", "Read-only connections block writes. Protected connections start consoles in manual transaction mode, confirm every change that can't be rolled back and require typing to confirm destructive ones."},
 	{"Secure connections", "Passwords in the OS keyring, SSH tunnels (password, key, agent) with known-hosts verification, TLS with CA verification and client certificates, connection URLs."},
 	{"AI assistant", "Optional: Anthropic or any OpenAI-compatible provider, Ollama included. It reads the schema, samples rows with sensitive columns redacted, runs read-only queries and proposes SQL you insert yourself."},
@@ -52,6 +53,7 @@ var extras = []extra{
 	{"Scripts run unchanged", "psql dollar quotes, mysql DELIMITER, sqlcmd GO, SQL*Plus / and isql SET TERM are understood."},
 	{"MongoDB tools", "A mongosh console, tree and JSON views, a pipeline builder with live preview and an index advisor."},
 	{"Redis tools", "Keys as a tree, typed editors, streams with consumer groups, live Pub/Sub and memory analysis. Valkey and Dragonfly too."},
+	{"NATS tools", "JetStream messages, consumers, key-value buckets with history, object stores and live subjects, without touching what your applications read."},
 	{"Private by default", "Passwords in the OS keyring, SSH tunnels that verify known hosts, TLS with client certificates."},
 	{"AI, only if you want it", "Anthropic, any OpenAI-compatible provider or local Ollama, with read-only tools."},
 	{"Nothing to install", "One Go binary with every driver inside. No Electron, no Java runtime."},
@@ -63,7 +65,7 @@ var homeFAQ = []faq{
 	{"Is there a native DBeaver alternative without Java or Electron?",
 		"Yes. Lumino is a single native binary with a GPU-rendered UI, and it streams large result sets from an open cursor instead of loading them into memory."},
 	{"Which databases does Lumino support?",
-		"PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, FerretDB, Redis, Valkey, Dragonfly, Cassandra / ScyllaDB and Trino. The drivers are built in: there are no external drivers or client libraries to install."},
+		"PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, FerretDB, Redis, Valkey, Dragonfly, NATS JetStream, Cassandra / ScyllaDB and Trino. The drivers are built in: there are no external drivers or client libraries to install."},
 	{"Is Lumino free?",
 		"Yes. Lumino is free software under the GNU GPL 3.0 or later, with no paid edition."},
 	{"Which operating systems does it run on?",
@@ -111,6 +113,7 @@ var shots = []shot{
 	{"review.webp", "Review of the generated SQL before saving table edits"},
 	{"pipeline-detail.webp", "MongoDB aggregation pipeline builder with a live preview"},
 	{"keys.webp", "Redis key browser: keys as a tree and the fields of a hash being edited"},
+	{"jetstream.webp", "NATS JetStream messages with their headers and a JSON payload"},
 	{"light.webp", "Lumino with the Ayu light theme"},
 }
 
@@ -121,7 +124,7 @@ var dbeaverRows = []compareRow{
 	{"Runtime", "Native Go binary, GPU-rendered UI", "Java (Eclipse RCP), bundled JRE"},
 	{"License", "GPL-3.0-or-later, single free edition", "Community Edition under Apache-2.0; commercial PRO editions"},
 	{"Database drivers", "Built in, pure Go: nothing to download, works offline", "JDBC drivers, downloaded on first connection"},
-	{"Supported databases", strconv.Itoa(len(databases)) + " (relational, analytical, MongoDB, Redis, Cassandra/ScyllaDB, Trino)", "Many more: anything with a JDBC driver"},
+	{"Supported databases", strconv.Itoa(len(databases)) + " (relational, analytical, MongoDB, Redis, NATS, Cassandra/ScyllaDB, Trino)", "Many more: anything with a JDBC driver"},
 	{"Large results", "Streamed from an open cursor while scrolling", "Fetched in pages (\"fetch next page\")"},
 	{"Scripts", "Dollar quotes, DELIMITER, GO, PL/SQL /, SET TERM", "Script execution with configurable delimiters"},
 	{"Production safety", "Read-only and protected connections, typed confirmation of destructive statements", "Connection types (e.g. production) with confirmation and manual commit"},

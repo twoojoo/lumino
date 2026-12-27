@@ -322,22 +322,24 @@ func (s *Sidebar) folders(rr []treeRow, cs *connState, k metaKey, depth int, q s
 		}
 		byType[o.Ref.Type] = append(byType[o.Ref.Type], o)
 	}
-	if len(objs) == 0 {
-		return append(rr, treeRow{key: parent + "|empty", kind: nInfo, depth: depth, label: "No objects", connID: cs.id})
-	}
 	order := folderOrder
 	if f := cs.info().Folders; f != nil {
 		order = f
 	}
+	// objects made from their folder: the empty ones show too
+	creates := func(t db.ObjectType) bool { return ownView(t) && q == "" }
+	if len(objs) == 0 && !slices.ContainsFunc(order, creates) {
+		return append(rr, treeRow{key: parent + "|empty", kind: nInfo, depth: depth, label: "No objects", connID: cs.id})
+	}
 	for _, t := range order {
 		list := byType[t]
-		if len(list) == 0 {
+		if len(list) == 0 && !creates(t) {
 			continue
 		}
 		fk := folderKey(cs.id, k, t)
 		open := s.expanded[fk] || q != ""
 		rr = append(rr, treeRow{key: fk, kind: nFolder, depth: depth, label: t.Plural(), extra: itoa(len(list)), connID: cs.id,
-			icon: objIcon(t), iconColor: pal.TextDim, expandable: true, folder: t, ref: db.ObjectRef{Catalog: k.catalog, Schema: k.schema}})
+			icon: objIcon(t), iconColor: pal.TextDim, expandable: len(list) > 0, folder: t, ref: db.ObjectRef{Catalog: k.catalog, Schema: k.schema}})
 		if !open {
 			continue
 		}
@@ -367,6 +369,12 @@ func objColor(t db.ObjectType) colorNRGBA {
 		return pal.Func
 	case db.ObjSequence:
 		return pal.Number
+	case db.ObjStream:
+		return pal.Info
+	case db.ObjBucket:
+		return pal.Accent
+	case db.ObjBlobStore:
+		return pal.Ok
 	}
 	return pal.TextDim
 }
@@ -429,7 +437,7 @@ func (s *Sidebar) activate(r treeRow) {
 	switch r.kind {
 	case nObject:
 		switch {
-		case r.ref.Type.Relation():
+		case r.ref.Type.Relation(), ownView(r.ref.Type):
 			a.openObject(r.connID, r.ref, "data")
 		default:
 			a.openObject(r.connID, r.ref, "ddl")
@@ -891,6 +899,7 @@ func (s *Sidebar) contextMenu(r treeRow) {
 			} else if cs.monitor() != nil {
 				add(icCluster, "Server activity", "", false, func() { a.openMonitor(r.connID) })
 			}
+			items = append(items, a.brokerMenu(r.connID)...)
 			if cs.docTools() != nil {
 				add(icCluster, "Cluster status", "", false, func() { a.openCluster(r.connID) })
 				add(icCommand, "Translate SQL to MongoDB…", "", false, func() { a.openTranslate(r.connID, "") })
@@ -928,6 +937,9 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		add(icRefresh, "Refresh", "F5", false, func() { s.refresh(r) })
 		add(icCopyText, "Copy name", "", false, func() { a.copyLater(r.label) })
 	case nFolder:
+		if ownView(r.folder) && a.configAdmin(r.connID) != nil && !a.connReadOnly(r.connID) {
+			items = append(items, a.newObjectItem(r.connID, r.folder))
+		}
 		add(icRefresh, "Refresh", "F5", false, func() { s.refresh(r) })
 	case nObject:
 		ref := r.ref
@@ -936,9 +948,14 @@ func (s *Sidebar) contextMenu(r treeRow) {
 			add(icTable, "Open data", "⏎", false, func() { a.openObject(r.connID, ref, "data") })
 			add(icColumn, "Structure", "", false, func() { a.openObject(r.connID, ref, "structure") })
 		}
-		add(icDescribe, "DDL", "", false, func() { a.openObject(r.connID, ref, "ddl") })
+		ddl := "DDL"
+		if ownView(ref.Type) {
+			items = append(items, a.ownViewMenu(r.connID, ref)...)
+			ddl = "Command creating it"
+		}
+		add(icDescribe, ddl, "", false, func() { a.openObject(r.connID, ref, "ddl") })
 		sep()
-		if ref.Type.Relation() && connected {
+		if (ref.Type.Relation() || ownView(ref.Type)) && connected {
 			openLabel, tmplLabel := lang.MenuLabels()
 			add(icConsole, openLabel, "", false, func() {
 				a.newConsole(r.connID, ref.Schema, lang.OpenTemplate(ref)+"\n")
@@ -964,10 +981,14 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		add(icAI, "Ask the assistant", "", false, func() { a.askAboutObject(r.connID, ref) })
 		sep()
 		add(icRefresh, "Refresh", "F5", false, func() { s.refresh(r) })
-		if _, verb, ok := lang.DropStatement(ref, true); ok && ref.Type.Writable() {
+		if _, verb, ok := lang.DropStatement(ref, true); ok && (ref.Type.Writable() || ownView(ref.Type)) {
 			add(icClear, verb+"…", "", true, func() { a.dropObject(r.connID, ref, true) })
 		}
-		add(icDelete, "Drop…", "", true, func() { a.dropObject(r.connID, ref, false) })
+		drop := "Drop…"
+		if _, verb, ok := lang.DropStatement(ref, false); ok && ownView(ref.Type) {
+			drop = verb + "…"
+		}
+		add(icDelete, drop, "", true, func() { a.dropObject(r.connID, ref, false) })
 	case nColumn:
 		add(icCopyText, "Copy name", "", false, func() { a.copyLater(r.label) })
 		add(icColumn, "Structure", "", false, func() { a.openObject(r.connID, r.ref, "structure") })

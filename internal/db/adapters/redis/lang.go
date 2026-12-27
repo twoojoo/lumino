@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
+	"github.com/twoojoo/lumino/internal/db/cmdlang"
 	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
@@ -47,10 +48,10 @@ func (*language) Display() string { return "Redis commands" }
 func (*language) Fence() string   { return "redis" }
 
 func (*language) LexLine(line string, st db.LexState) ([]sqlx.Token, db.LexState) {
-	s, _ := st.(lexState)
-	return lexLine(line, s)
+	s, _ := st.(cmdlang.State)
+	return words.LexLine(line, s)
 }
-func (*language) Tokens(text string) []sqlx.Token { return tokens(text) }
+func (*language) Tokens(text string) []sqlx.Token { return words.Tokens(text) }
 
 var keywords = func() map[string]bool {
 	m := map[string]bool{}
@@ -275,15 +276,15 @@ func syntax(args []any, sep string) string {
 func (l *language) CompleteArg(ctx context.Context, schema, stmt string, caret int) ([]db.ArgItem, int) {
 	caret = max(0, min(caret, len(stmt)))
 	before := stmt[:caret]
-	spans, err := parseArgs(before)
+	spans, err := cmdlang.ParseArgs(before)
 	if err != nil {
 		return nil, caret // inside a quoted argument
 	}
 	n, start, prefix := len(spans), caret, ""
-	if n > 0 && spans[n-1].end == caret {
+	if n > 0 && spans[n-1].End == caret {
 		n--
-		start, prefix = spans[n].start, spans[n].val
-		if spans[n].quoted {
+		start, prefix = spans[n].Start, spans[n].Val
+		if spans[n].Quoted {
 			return nil, caret
 		}
 	}
@@ -314,7 +315,7 @@ func (l *language) CompleteArg(ctx context.Context, schema, stmt string, caret i
 		sort.Slice(items, func(i, j int) bool { return items[i].Label < items[j].Label })
 		return items, start
 	}
-	name := strings.ToLower(spans[0].val)
+	name := strings.ToLower(spans[0].Val)
 	if n == 1 && containers[name] {
 		for k := range known {
 			if c, sub, ok := strings.Cut(k, "|"); ok && c == name {
@@ -327,7 +328,7 @@ func (l *language) CompleteArg(ctx context.Context, schema, stmt string, caret i
 	// options of the command, then keys starting with what was typed
 	d := l.docs[name]
 	if n > 1 {
-		if s, ok := d.subs[strings.ToLower(spans[1].val)]; ok {
+		if s, ok := d.subs[strings.ToLower(spans[1].Val)]; ok {
 			d = s
 		}
 	}

@@ -10,6 +10,7 @@ package safety
 import (
 	"fmt"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -67,7 +68,24 @@ func CheckConnection(c *db.Config) error {
 	if c.Param("srv") == "true" {
 		return fmt.Errorf("dev build: SRV connection strings refused (only 127.0.0.1 development databases)")
 	}
-	if c.SSH != nil && c.SSH.Host != "" {
+	tunnel := c.SSH != nil && c.SSH.Host != ""
+	// a second address: the monitoring port of message brokers
+	if m := c.Param("monitorURL"); m != "" {
+		u, err := url.Parse(m)
+		if err != nil {
+			return fmt.Errorf("dev build: monitoring URL: %w", err)
+		}
+		port, _ := strconv.Atoi(u.Port())
+		if tunnel && !composeName(u.Hostname()) {
+			return fmt.Errorf("dev build: monitoring URL %q refused (only development compose services)", u.Host)
+		}
+		if !tunnel {
+			if err := devHost(u.Hostname(), port); err != nil {
+				return err
+			}
+		}
+	}
+	if tunnel {
 		if err := devHost(c.SSH.Host, c.SSH.Port); err != nil {
 			return fmt.Errorf("SSH: %w", err)
 		}

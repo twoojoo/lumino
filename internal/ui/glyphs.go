@@ -139,6 +139,12 @@ func objIcon(t db.ObjectType) *widget.Icon {
 		return icIndex
 	case db.ObjPackage:
 		return icPackage
+	case db.ObjStream:
+		return icLogs
+	case db.ObjBucket:
+		return icKey
+	case db.ObjBlobStore:
+		return icPackage
 	case db.ObjSchema:
 		return icSchema
 	case db.ObjCatalog:

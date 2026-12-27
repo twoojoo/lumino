@@ -46,6 +46,7 @@ type CodeEditor struct {
 	anchor   tpos
 	desiredX int // visual column kept by vertical moves (-1 = from caret)
 	ReadOnly bool
+	plain    bool // see setPlain
 
 	scrollY, scrollX int
 	scrollCaret      bool
@@ -389,8 +390,14 @@ func (e *CodeEditor) setJSON() {
 	e.hlValid = 0
 }
 
+// setPlain makes the editor hold free text: no colors, no completion.
+func (e *CodeEditor) setPlain() { e.plain, e.Completer = true, nil }
+
 func (e *CodeEditor) tokColor(line string, toks []sqlx.Token, i int) colorNRGBA {
 	t := toks[i]
+	if e.plain {
+		return pal.Text
+	}
 	if e.json {
 		switch t.Kind {
 		case sqlx.TQuotedIdent: // object key

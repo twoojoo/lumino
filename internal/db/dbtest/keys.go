@@ -603,7 +603,7 @@ func RunKeys(t *testing.T, tg KeyTarget) {
 		if m := scanAll(t, kb, tg.Schema, db.KeyQuery{Pattern: "bin:*"}, 100); len(m) != 1 || m[k].Type != "hash" {
 			t.Fatalf("%+v", m)
 		}
-		_, r, err := Query(ctx, s, kb.ReadStatement(k, "hash"))
+		_, r, err := Query(ctx, s, kb.ReadStatement(tg.Schema, k, "hash"))
 		if err != nil || len(r) != 1 || !reflect.DeepEqual(r[0], db.Row{[]byte("\xfe"), []byte{0, 1}}) {
 			t.Fatalf("%q %v", r, err)
 		}

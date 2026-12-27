@@ -415,6 +415,44 @@ GET page:home
 INFO memory`,
 	},
 	{
+		Slug: "nats", Driver: "nats", Name: "NATS JetStream",
+		Title:       "NATS GUI client for JetStream, KV and objects — Lumino",
+		Description: "Lumino is a free, native NATS GUI for Linux, Windows and macOS: JetStream messages and consumers, key-value history, object stores, live subjects, console.",
+		Lib:         "nats-io/nats.go", LibURL: "https://github.com/nats-io/nats.go",
+		Intro: []string{
+			"Lumino talks to NATS with nats.go, the official pure-Go client: one server, a cluster or a leaf node with its JetStream domain, with user and password, token, NKey or a .creds file, TLS with client certificates and SSH tunnels that reach every server.",
+			"The navigator has three folders: streams, key-value buckets and object stores. Messages are read directly by sequence, so looking at a stream never consumes anything and never moves the consumers of your applications, work queues included.",
+			"Paste a nats:// or tls:// URL to fill the connection form. Without JetStream the live messages, the requests and the console still work.",
+		},
+		Highlights: []string{
+			"Messages of a stream by sequence, date, age and subject, with headers, a filter and live follow; JSON is formatted, and payloads packed with gzip, zlib, zstd or MessagePack are shown decoded.",
+			"Consumers with what they still have to deliver, what waits for an acknowledgement and what was redelivered; create, change, pause, resume, move and delete them.",
+			"Create and change streams, buckets and object stores from their configuration, publish with headers, delete one message, purge by subject or sequence.",
+			"Key-value buckets as a tree of keys, with the revisions of every key and the restore of an old one. If another client changed the key you are editing, nothing is written.",
+			"Expiration of single keys on NATS 2.11 and later, in the buckets that allow it.",
+			"Object stores: details, upload, and download with the digest checked.",
+			"Live subjects with the * and > wildcards, publish and request with all the answers; on busy subjects what exceeds the limits is counted instead of filling the memory.",
+			"Console with the syntax of the nats CLI: completion of commands, options, streams, consumers and buckets, scripts of several commands, results in a grid you can export.",
+			"Server activity through the system account or the HTTP monitoring port: connections, accounts, JetStream use, replicas and routes.",
+			"Commands are classified before they run: read-only connections refuse writes, protected ones confirm them, typed when they destroy data.",
+		},
+		Notes: []string{
+			"Tested with NATS 2.15: a single server, TLS with every kind of authentication, a JetStream domain and a cluster of three servers. Older servers are not part of the tests.",
+			"Read-only connections are enforced by Lumino, which classifies every command: for a guarantee of the server use a user without publish permissions on the JetStream API and on your subjects.",
+			"The server tells how many messages wait for an acknowledgement, not which ones.",
+			"Renaming a key is offered only in buckets with allow_atomic; in the others you copy the key, check it and delete the old one.",
+			"Lumino does not subscribe to the subject where a push consumer delivers: the server would count it as the application and hand it the messages. A user who may not list the consumers gets no such check.",
+			"While a live subscription is open Lumino counts as a listener: a request that nobody answers waits for its timeout instead of failing at once.",
+			"WebSocket connections, stream backup and restore, and the management of accounts and JWTs are not supported.",
+		},
+		ExampleTitle: "Console",
+		Example: `# the syntax of the nats CLI, one command per line
+stream view ORDERS 50 --last --subject 'orders.*.paid'
+consumer info ORDERS billing
+kv history config checkout
+pub orders.42.paid '{"total": 129.9}' -H 'Trace-Id: 7f3a' --jetstream`,
+	},
+	{
 		Slug: "cassandra", Driver: "cassandra", Name: "Apache Cassandra",
 		Title:       "Apache Cassandra GUI client and CQL editor — Lumino",
 		Description: "Lumino is a free, native Cassandra GUI: CQL editor with completion, keyspaces, tables, materialized views, paging through large partitions, row editing.",

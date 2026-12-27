@@ -21,8 +21,8 @@ A fast alternative to DBeaver and Beekeeper Studio, written in Go with a GPU-ren
 ## Databases
 
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-MongoDB, FerretDB, Redis, Valkey, Dragonfly, Cassandra / ScyllaDB and Trino — all with built-in
-pure-Go drivers, all covered by automated conformance tests.
+MongoDB, FerretDB, Redis, Valkey, Dragonfly, NATS JetStream, Cassandra / ScyllaDB and Trino — all
+with built-in pure-Go drivers, all covered by automated conformance tests.
 
 ## Features
 
@@ -46,6 +46,10 @@ pure-Go drivers, all covered by automated conformance tests.
 - **Redis, Valkey, Dragonfly**: key browser with incremental scan (tree by prefix, type, TTL, memory),
   editors for every type with conflict detection, `redis-cli` console with completion, streams with
   consumer groups, live Pub/Sub, server activity, memory analysis; Cluster, Sentinel, ACL.
+- **NATS and JetStream**: stream messages read without consuming them (by sequence, date, subject),
+  consumers with their state, key-value buckets with revision history, object stores with upload and
+  download, live subjects with wildcards, publish and request, a console with the syntax of the `nats`
+  CLI, server activity; NKey, JWT credentials, clusters, JetStream domains.
 - **Assistant**: Anthropic or any OpenAI-compatible provider (Ollama included); reads the schema,
   samples rows with sensitive columns redacted, runs read-only queries, proposes SQL you insert yourself.
 - Ayu themes (dark, mirage, light), desktop notifications for long queries, signed self-updates.
@@ -58,6 +62,10 @@ pure-Go drivers, all covered by automated conformance tests.
   <tr>
     <td width="50%" valign="top" align="center"><b>Redis key browser</b><br><img src="internal/site/static/img/keys.webp" width="100%" alt="Keys as a tree and the fields of a hash being edited"></td>
     <td width="50%" valign="top" align="center"><b>Redis streams and consumer groups</b><br><img src="internal/site/static/img/stream.webp" width="100%" alt="Messages of a Redis stream"></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center"><b>NATS JetStream messages</b><br><img src="internal/site/static/img/jetstream.webp" width="100%" alt="Messages of a JetStream stream with their headers and a JSON payload"></td>
+    <td width="50%" valign="top" align="center"><b>NATS key-value history</b><br><img src="internal/site/static/img/kv-history.webp" width="100%" alt="Revisions of a key of a NATS key-value bucket"></td>
   </tr>
   <tr>
     <td width="50%" valign="top" align="center"><b>Table data with pending edits</b><br><img src="internal/site/static/img/table.webp" width="100%" alt="Table view with pending edits"></td>
@@ -120,8 +128,8 @@ an open cursor instead of loading them into memory.
 
 **Which databases does it support?**
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-MongoDB, FerretDB, Redis, Valkey, Dragonfly, Cassandra / ScyllaDB and Trino. No external drivers or
-client libraries to install.
+MongoDB, FerretDB, Redis, Valkey, Dragonfly, NATS JetStream, Cassandra / ScyllaDB and Trino. No
+external drivers or client libraries to install.
 
 **Can I use it safely on production databases?**
 Connections can be marked read-only (writes are blocked) or protected: every write asks for

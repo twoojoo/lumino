@@ -299,6 +299,9 @@ func (t *MonitorTab) refresh() {
 			if _, reports := t.reports(); len(reports) > 0 { // clients, not operations
 				m.cols = textCols("client id", "last command", "database", "idle (s)", "address", "name", "details")
 			}
+			if ot, ok := db.As[db.OperationTitles](a.connState(t.connID).conn); ok {
+				m.cols = textCols(ot.OperationTitles()...)
+			}
 			m.cols[3].Kind = db.KindInt
 			for _, o := range ops {
 				m.rows = append(m.rows, []any{o.ID, o.Op, o.NS, o.Seconds, o.Client, o.Desc, o.Command})
@@ -370,7 +373,12 @@ func (t *MonitorTab) kill() {
 	}
 	op := t.ops[sel.r1]
 	if k, ok := db.As[db.OperationKiller](a.connState(t.connID).conn); ok {
-		a.reviewRun(t.connID, strings.TrimSpace("Kill "+op.Client+" "+op.Desc), k.KillStatement(op.ID), "", t.refresh)
+		st := k.KillStatement(op.ID)
+		if st == "" {
+			a.overlay = newMessage(a, "Not allowed", "The user of this connection can't end the connections of the clients: connect with an administrator of the server.", false)
+			return
+		}
+		a.reviewRun(t.connID, strings.TrimSpace("Kill "+op.Client+" "+op.Desc), st, "", t.refresh)
 		return
 	}
 	dl, ok := a.connState(t.connID).docLanguage()

@@ -132,8 +132,8 @@ func (a *App) dropObject(connID string, ref db.ObjectRef, truncate bool) {
 			cs.refreshSchema(keyOf(ref))
 			if !truncate {
 				for i := len(a.tabs) - 1; i >= 0; i-- {
-					if t, ok := a.tabs[i].(*TableTab); ok && t.connID == connID && t.ref == ref {
-						a.removeTab(t)
+					if a.tabs[i].ConnID() == connID && showsObject(a.tabs[i], ref) {
+						a.removeTab(a.tabs[i])
 					}
 				}
 			}
@@ -145,6 +145,24 @@ func (a *App) dropObject(connID string, ref db.ObjectRef, truncate bool) {
 	}
 	c.okLabel = verb
 	a.overlay = c
+}
+
+// showsObject reports whether a tab of the same connection is the view of
+// an object.
+func showsObject(t Tab, ref db.ObjectRef) bool {
+	switch t := t.(type) {
+	case *TableTab:
+		return t.ref == ref
+	case *LogTab:
+		return ref.Type == db.ObjStream && t.log == ref.Name
+	case *KeysTab:
+		return ref.Type == db.ObjBucket && t.schema == ref.Name
+	case *SpaceTab:
+		return ref.Type == db.ObjBucket && t.schema == ref.Name
+	case *BlobsTab:
+		return ref.Type == db.ObjBlobStore && t.store == ref.Name
+	}
+	return false
 }
 
 // generateDML opens a console with INSERT/UPDATE/DELETE templates.
@@ -171,10 +189,19 @@ type SQLReview struct {
 	n          int
 	ed         *CodeEditor
 	apply      func()
+	onCancel   func() // nil = nothing
 	done       bool
 	typed      widget.Editor
 	ok, cancel widget.Clickable
 	d          dialog
+}
+
+// cancelled implements canceler.
+func (r *SQLReview) cancelled() {
+	if f := r.onCancel; f != nil {
+		r.onCancel = nil
+		f()
+	}
 }
 
 func newSQLReview(a *App, connID, title, sql, warn string, n int, apply func()) *SQLReview {
@@ -198,6 +225,7 @@ func (r *SQLReview) Layout(gtx C) D {
 	armed := !protected || strings.TrimSpace(r.typed.Text()) == name
 	if r.cancel.Clicked(gtx) || r.d.close.Clicked(gtx) {
 		r.done = true
+		r.cancelled()
 	}
 	if r.ok.Clicked(gtx) && armed {
 		r.done = true
@@ -507,12 +535,15 @@ func (a *App) openPalette() {
 		} else if cs.monitor() != nil {
 			add(icCluster, "Server activity  ·  "+c.Name, func() { a.openMonitor(id) })
 		}
+		for _, it := range a.brokerMenu(id) {
+			add(it.icon, it.label+"  ·  "+c.Name, it.action)
+		}
 		for k, list := range cs.objects {
 			for _, o := range list {
 				ref := o.Ref
 				label := ref.Name + "  ·  " + strings.TrimPrefix(k.catalog+"."+k.schema, ".") + " · " + string(ref.Type) + " · " + c.Name
 				view := "data"
-				if !ref.Type.Relation() {
+				if !ref.Type.Relation() && !ownView(ref.Type) {
 					view = "ddl"
 				}
 				objs = append(objs, paletteCmd{label, objIcon(ref.Type), func() { a.openObject(id, ref, view) }})

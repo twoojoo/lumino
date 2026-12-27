@@ -50,8 +50,10 @@ type ConnDialog struct {
 	testBtn, saveBtn, connectBtn, cancelBtn, urlBtn, advBtn widget.Clickable
 	choiceSel                                               map[string]int // Info.Choices: selected value by parameter
 	choiceBtns                                              map[string][]widget.Clickable
+	paramEds                                                map[string]*widget.Editor // Info.Params, by parameter
 	advanced, pwVisible                                     bool
-	pwKnown                                                 bool // a password was stored when the form opened
+	secretOf                                                map[string]string // typed for the other authentications, by label
+	pwKnown                                                 bool              // a password was stored when the form opened
 	testing                                                 bool
 	testMsg                                                 string
 	testOK                                                  bool
@@ -65,6 +67,9 @@ func (d *ConnDialog) snapshot() string {
 	for _, ed := range []*widget.Editor{&d.name, &d.host, &d.port, &d.database, &d.user, &d.password, &d.file, &d.urlEd,
 		&d.caFile, &d.certFile, &d.keyFile, &d.serverName, &d.sshHost, &d.sshPort, &d.sshUser, &d.sshKey, &d.sshSecret, &d.initSQL, &d.params} {
 		b.WriteString(ed.Text() + "\x00")
+	}
+	for _, p := range d.info().Params {
+		b.WriteString(d.paramEd(p.Param).Text() + "\x00")
 	}
 	fmt.Fprint(&b, d.drv, d.savePw, d.useSSH, d.readOnly, d.createFile, d.tlsMode, d.sshAuth, d.protected, d.color, d.choiceSel)
 	return b.String()
@@ -97,6 +102,69 @@ func (a *App) openConnDialog(id string) {
 }
 
 func (d *ConnDialog) info() db.Info { return d.drivers[d.drv].Info() }
+
+// paramEd is the field of a parameter of the driver.
+func (d *ConnDialog) paramEd(param string) *widget.Editor {
+	ed := d.paramEds[param]
+	if ed == nil {
+		if d.paramEds == nil {
+			d.paramEds = map[string]*widget.Editor{}
+		}
+		ed = &widget.Editor{SingleLine: true}
+		d.paramEds[param] = ed
+	}
+	return ed
+}
+
+// param is the value a parameter has in the form.
+func (d *ConnDialog) param(name string) string {
+	info := d.info()
+	for _, ch := range info.Choices {
+		if i := d.choiceSel[ch.Param]; ch.Param == name && i < len(ch.Values) {
+			return ch.Values[i]
+		}
+	}
+	for _, p := range info.Params {
+		if p.Param == name {
+			return strings.TrimSpace(d.paramEd(name).Text())
+		}
+	}
+	return ""
+}
+
+// noSecret is the Info.SecretLabel of connections without a secret.
+const noSecret = "-"
+
+// secretLabel names the secret of the connection; alone means that it
+// comes without a user.
+func (d *ConnDialog) secretLabel() (label string, alone bool) {
+	label = d.info().SecretLabel(d.param)
+	return label, label != "Password"
+}
+
+// choose selects a value of a choice. A secret is of its authentication: the
+// password isn't sent as a token.
+func (d *ConnDialog) choose(param string, i int) {
+	was, _ := d.secretLabel()
+	d.choiceSel[param] = i
+	now, _ := d.secretLabel()
+	if was == now {
+		return
+	}
+	if d.secretOf == nil {
+		d.secretOf = map[string]string{}
+	}
+	d.secretOf[was] = d.password.Text()
+	d.password.SetText(d.secretOf[now])
+}
+
+// lowerFirst starts a label with a small letter, except acronyms.
+func lowerFirst(s string) string {
+	if len(s) > 1 && s[1] >= 'A' && s[1] <= 'Z' {
+		return s
+	}
+	return strings.ToLower(s[:min(1, len(s))]) + s[min(1, len(s)):]
+}
 
 func (d *ConnDialog) load(c *db.Config) {
 	for i, dr := range d.drivers {
@@ -204,10 +272,11 @@ func (d *ConnDialog) config() (db.Config, error) {
 	if info.Has(db.FieldDatabase) {
 		c.Database = strings.TrimSpace(d.database.Text())
 	}
-	if info.Has(db.FieldUser) {
+	secret, alone := d.secretLabel()
+	if info.Has(db.FieldUser) && !alone {
 		c.User = strings.TrimSpace(d.user.Text())
 	}
-	if info.Has(db.FieldPassword) {
+	if info.Has(db.FieldPassword) && secret != noSecret {
 		c.Password = d.password.Text()
 		c.SavePassword = d.savePw
 	}
@@ -286,6 +355,11 @@ func (d *ConnDialog) config() (db.Config, error) {
 			c.Name = c.Database + "@" + c.Host
 		default:
 			c.Name = info.Name + " " + c.Host
+		}
+	}
+	if ck, ok := d.drivers[d.drv].(db.ConfigChecker); ok {
+		if err := ck.CheckConfig(&c); err != nil {
+			return c, err
 		}
 	}
 	return c, nil
@@ -412,6 +486,16 @@ func (d *ConnDialog) takeChoices(params map[string]string) map[string]string {
 	for k, v := range params {
 		rest[k] = v
 	}
+	for _, p := range d.info().Params {
+		ed := d.paramEd(p.Param)
+		ed.SetText("")
+		for k, v := range rest {
+			if strings.EqualFold(k, p.Param) {
+				ed.SetText(v)
+				delete(rest, k)
+			}
+		}
+	}
 	for _, ch := range d.info().Choices {
 		for k, v := range rest {
 			if !strings.EqualFold(k, ch.Param) {
@@ -444,6 +528,21 @@ func (d *ConnDialog) setChoices(c *db.Config) {
 			c.Params = map[string]string{}
 		}
 		c.Params[ch.Param] = ch.Values[i]
+	}
+	for _, p := range d.info().Params {
+		v := strings.TrimSpace(d.paramEd(p.Param).Text())
+		if v == "" || !p.Shown(d.param) {
+			continue
+		}
+		for k := range c.Params {
+			if strings.EqualFold(k, p.Param) {
+				delete(c.Params, k)
+			}
+		}
+		if c.Params == nil {
+			c.Params = map[string]string{}
+		}
+		c.Params[p.Param] = v
 	}
 }
 
@@ -627,7 +726,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 		}
 		for i := range btns {
 			if btns[i].Clicked(gtx) {
-				d.choiceSel[ch.Param] = i
+				d.choose(ch.Param, i)
 			}
 		}
 	}
@@ -685,7 +784,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 				return formRow(gtx, th, "From URL", lw, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D {
-							return textField(gtx, th, &d.urlEd, "paste postgres://user:pass@host:5432/db, redis://…, mongodb://…", true)
+							return textField(gtx, th, &d.urlEd, "paste postgres://user:pass@host:5432/db, redis://…, mongodb://…, nats://…", true)
 						}),
 						layout.Rigid(layout.Spacer{Width: 6}.Layout),
 						layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &d.urlBtn, nil, "Fill", pal.Text, pal.Hover) }),
@@ -724,12 +823,36 @@ func (d *ConnDialog) Layout(gtx C) D {
 			}
 			ch = append(ch, field(lbl, &d.database, info.DefaultDB))
 		}
-		if info.Has(db.FieldUser) {
+		// the choices naming the secret come before it
+		choices := func(secrets bool) {
+			for _, c := range info.Choices {
+				if (c.Secrets != nil) != secrets {
+					continue
+				}
+				ch = append(ch, layout.Rigid(func(gtx C) D {
+					return formRow(gtx, th, c.Label, lw, func(gtx C) D {
+						return segmented(gtx, th, d.choiceBtns[c.Param], c.Labels, d.choiceSel[c.Param])
+					})
+				}))
+				if c.Hint != "" {
+					ch = append(ch, layout.Rigid(func(gtx C) D {
+						return layout.Inset{Left: lw, Bottom: 4}.Layout(gtx, func(gtx C) D {
+							l := material.Body2(th, c.Hint)
+							l.Color, l.TextSize = pal.TextDim, 11.5
+							return l.Layout(gtx)
+						})
+					}))
+				}
+			}
+		}
+		choices(true)
+		secret, alone := d.secretLabel()
+		if info.Has(db.FieldUser) && !alone {
 			ch = append(ch, field("User", &d.user, info.DefaultUser))
 		}
-		if info.Has(db.FieldPassword) {
+		if info.Has(db.FieldPassword) && secret != noSecret {
 			ch = append(ch, layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Password", lw, func(gtx C) D {
+				return formRow(gtx, th, secret, lw, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D { return textField(gtx, th, &d.password, "", false) }),
 						layout.Rigid(func(gtx C) D {
@@ -743,29 +866,18 @@ func (d *ConnDialog) Layout(gtx C) D {
 				})
 			}), layout.Rigid(func(gtx C) D {
 				return layout.Inset{Left: lw}.Layout(gtx, func(gtx C) D {
-					label := "Save the password in the system keyring"
+					label := "Save the " + lowerFirst(secret) + " in the system keyring"
 					if !secrets.Available() {
-						label = "Remember the password for this session (no system keyring available)"
+						label = "Remember the " + lowerFirst(secret) + " for this session (no system keyring available)"
 					}
 					return toggle(gtx, th, &d.savePwBtn, label, d.savePw)
 				})
 			}))
 		}
-		for _, c := range info.Choices {
-			c := c
-			ch = append(ch, layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, c.Label, lw, func(gtx C) D {
-					return segmented(gtx, th, d.choiceBtns[c.Param], c.Labels, d.choiceSel[c.Param])
-				})
-			}))
-			if c.Hint != "" {
-				ch = append(ch, layout.Rigid(func(gtx C) D {
-					return layout.Inset{Left: lw, Bottom: 4}.Layout(gtx, func(gtx C) D {
-						l := material.Body2(th, c.Hint)
-						l.Color, l.TextSize = pal.TextDim, 11.5
-						return l.Layout(gtx)
-					})
-				}))
+		choices(false)
+		for _, p := range info.Params {
+			if p.Shown(d.param) {
+				ch = append(ch, field(p.Label, d.paramEd(p.Param), p.Hint))
 			}
 		}
 		if info.Caps.TLS {

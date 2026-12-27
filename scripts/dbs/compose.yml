@@ -302,6 +302,45 @@ services:
       interval: 2s
       retries: 60
 
+  # NATS with JetStream; monitoring port 55411
+  nats:
+    image: nats:2.15-alpine
+    entrypoint: ["nats-server", "-c", "/conf/nats.conf"]
+    volumes:
+      - ./nats:/conf:ro
+    ports: ["127.0.0.1:55410-55411:55410-55411"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:55411/healthz?js-enabled-only=true' | grep -q ok"]
+      interval: 2s
+      retries: 30
+
+  # 55412: TLS with client certificates, users and an nkey; 55416: operator
+  # mode (.creds file); 55417: token. Keys of scripts/dbs/natskeys.
+  nats-secure:
+    image: nats:2.15-alpine
+    entrypoint: ["/bin/sh", "/conf/secure.sh"]
+    volumes:
+      - ./nats:/conf:ro
+      - ../../.dev/certs:/certs:ro
+      - ../../.dev/nats:/keys:ro
+    ports: ["127.0.0.1:55412:55412", "127.0.0.1:55416-55417:55416-55417"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 55412 && nc -z 127.0.0.1 55416 && nc -z 127.0.0.1 55417"]
+      interval: 2s
+      retries: 30
+
+  # three nodes (55413-55415)
+  nats-cluster:
+    image: nats:2.15-alpine
+    entrypoint: ["/bin/sh", "/conf/cluster.sh"]
+    volumes:
+      - ./nats:/conf:ro
+    ports: ["127.0.0.1:55413-55415:55413-55415"]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 55413 && nc -z 127.0.0.1 55414 && nc -z 127.0.0.1 55415"]
+      interval: 2s
+      retries: 60
+
   # SSH bastion for tunnel tests: user lumino / password lumino, or the
   # key in .dev/ssh/id_ed25519; it reaches the other services by name.
   bastion:

@@ -23,7 +23,8 @@ type SpaceTab struct {
 	cancel  context.CancelFunc
 	gen     int
 	sampled int64
-	view    int // 0 prefixes, 1 keys
+	view    int    // 0 prefixes, 1 keys
+	unit    string // what is measured: memory, or space where it is stored
 	grids   [2]*DataGrid
 
 	viewBtn       [2]widget.Clickable
@@ -34,7 +35,10 @@ type SpaceTab struct {
 const spaceSample = 100_000
 
 func (a *App) openSpace(connID, schema string) *SpaceTab {
-	t := &SpaceTab{a: a, connID: connID, schema: schema, grids: [2]*DataGrid{newDataGrid(a), newDataGrid(a)}}
+	t := &SpaceTab{a: a, connID: connID, schema: schema, grids: [2]*DataGrid{newDataGrid(a), newDataGrid(a)}, unit: "memory"}
+	if _, ok := db.As[db.KeySpaceDescriber](a.connState(connID).conn); ok {
+		t.unit = "space"
+	}
 	t.grids[0].OnActivate = func(r, _ int) {
 		if t.rep != nil && r < len(t.rep.Groups) {
 			a.openKeys(connID, schema, t.rep.Groups[r].Prefix)
@@ -50,7 +54,7 @@ func (a *App) openSpace(connID, schema string) *SpaceTab {
 	return t
 }
 
-func (t *SpaceTab) Title() string         { return t.schema + " · memory" }
+func (t *SpaceTab) Title() string         { return t.schema + " · " + t.unit }
 func (t *SpaceTab) Icon() *widget.Icon    { return icTree }
 func (t *SpaceTab) ConnID() string        { return t.connID }
 func (t *SpaceTab) Focused(gtx C) bool    { return t.grids[t.view].Focused(gtx) }
@@ -115,14 +119,14 @@ func (t *SpaceTab) show(rep *db.SpaceReport) {
 		return k
 	}
 	pct := func(n int64) string { return fmt.Sprintf("%.1f%%", 100*float64(n)/float64(max(rep.Bytes, 1))) }
-	g := &sliceModel{cols: textCols("keys like", "memory", "share", "keys", "average", "without expiration", "types", "biggest key", "its size")}
+	g := &sliceModel{cols: textCols("keys like", t.unit, "share", "keys", "average", "without expiration", "types", "biggest key", "its size")}
 	g.cols[3].Kind, g.cols[5].Kind = db.KindInt, db.KindInt
 	for _, x := range rep.Groups {
 		g.rows = append(g.rows, []any{x.Prefix, db.HumanBytes(x.Bytes), pct(x.Bytes), x.Keys, db.HumanBytes(x.Bytes / max(x.Keys, 1)), x.NoTTL, x.Types,
 			name(x.Biggest), db.HumanBytes(x.BigSize)})
 	}
 	t.grids[0].SetModel(g)
-	b := &sliceModel{cols: textCols("key", "type", "memory", "share", "expires in")}
+	b := &sliceModel{cols: textCols("key", "type", t.unit, "share", "expires in")}
 	for _, k := range rep.Biggest {
 		ttl := any("never")
 		if k.TTL >= 0 {
@@ -156,7 +160,9 @@ func (t *SpaceTab) Layout(gtx C) D {
 				gtx.Constraints.Min.X = gtx.Constraints.Max.X
 				return layout.Inset{Left: 10, Right: 8, Top: 5, Bottom: 5}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return iconText(gtx, th, icTree, 13, pal.TextBright, "Memory of "+t.schema) }),
+						layout.Rigid(func(gtx C) D {
+							return iconText(gtx, th, icTree, 13, pal.TextBright, upper(t.unit[:1])+t.unit[1:]+" of "+t.schema)
+						}),
 						layout.Rigid(layout.Spacer{Width: 14}.Layout),
 						layout.Rigid(func(gtx C) D { return segmented(gtx, th, t.viewBtn[:], []string{"By prefix", "Biggest keys"}, t.view) }),
 						layout.Rigid(layout.Spacer{Width: 10}.Layout),
@@ -191,7 +197,7 @@ func (t *SpaceTab) Layout(gtx C) D {
 				}
 				r := t.rep
 				tiles := [][2]string{{"Keys", fmt.Sprint(r.Total)}, {"Measured", fmt.Sprintf("%d (%.0f%%)", r.Sampled, 100*float64(r.Sampled)/float64(max(r.Total, r.Sampled, 1)))},
-					{"Memory measured", db.HumanBytes(r.Bytes)}}
+					{upper(t.unit[:1]) + t.unit[1:] + " measured", db.HumanBytes(r.Bytes)}}
 				if r.Sampled > 0 {
 					tiles = append(tiles, [2]string{"Average key", db.HumanBytes(r.Bytes / r.Sampled)})
 					if r.Sampled < r.Total {

@@ -137,7 +137,7 @@ func (*conn) DisplayKey(key string) string {
 	return key
 }
 
-func (c *conn) ReadStatement(key, typ string) string {
+func (c *conn) ReadStatement(_, key, typ string) string {
 	switch typ {
 	case "string":
 		return command("GET", key)

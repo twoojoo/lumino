@@ -50,7 +50,7 @@ site:
 	go run ./scripts/sitegen -out dist/site
 
 # screenshots of the website (internal/site/static/img), headless, from SQLite
-# and the disposable MongoDB and Redis
+# and the disposable MongoDB, Redis and NATS
 site-shots:
 	./scripts/site-shots.sh '$(DEV_TAGS),integration'
 

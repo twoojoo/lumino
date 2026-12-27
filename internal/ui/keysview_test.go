@@ -208,3 +208,37 @@ func TestMonitorSelection(t *testing.T) {
 		t.Fatalf("another operation is selected: %+v", s)
 	}
 }
+
+// TestMsgListTrimSelection: when the selected message leaves the list, no
+// other one gets selected.
+func TestMsgListTrimSelection(t *testing.T) {
+	for _, newest := range []bool{true, false} {
+		a, _, _, _ := testKeys(t)
+		m := newMsgList(a, false, textCols("subject"), func(x *db.Message) []any { return []any{x.Subject} })
+		m.newest = newest
+		fill := func(n int) {
+			l := make([]db.Message, n)
+			for i := range l {
+				l[i] = db.Message{Subject: "s", Payload: "x"}
+			}
+			m.add(l)
+		}
+		fill(maxMessages)
+		oldest, last := 0, maxMessages-1
+		if newest {
+			oldest, last = last, oldest
+		}
+		m.grid.SelectCell(last, 0)
+		_, id, _ := m.at(last)
+		fill(3)
+		s, ok := m.grid.Selection()
+		if _, now, _ := m.at(s.r0); !ok || now != id {
+			t.Errorf("newest %v: message %d, was %d", newest, now, id)
+		}
+		m.grid.SelectCell(oldest, 0)
+		fill(1)
+		if s, ok := m.grid.Selection(); ok {
+			t.Errorf("newest %v: row %d selected", newest, s.r0)
+		}
+	}
+}

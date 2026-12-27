@@ -30,6 +30,7 @@ import (
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mongo"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mssql"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mysql"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/nats"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/oracle"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"
@@ -113,7 +114,7 @@ func menuGroups(dbs []*DBPage) ([]dbGroup, error) {
 	groups := []dbGroup{
 		{Name: "Relational", Drivers: []string{"postgres", "mysql", "mariadb", "sqlite", "sqlserver", "oracle", "firebird"}},
 		{Name: "Distributed SQL and analytics", Drivers: []string{"cockroachdb", "tidb", "clickhouse", "trino"}},
-		{Name: "Document, key-value, wide-column", Drivers: []string{"mongodb", "redis", "valkey", "dragonfly", "cassandra"}},
+		{Name: "Document, key-value, streaming", Drivers: []string{"mongodb", "redis", "valkey", "dragonfly", "nats", "cassandra"}},
 	}
 next:
 	for _, d := range dbs {
@@ -202,7 +203,7 @@ func newSite(o Options) (*site, error) {
 		Description: "Free, native database IDE for PostgreSQL, MySQL, SQLite, SQL Server, Oracle, MongoDB, ClickHouse and more. No Electron, no JVM. Linux, Windows, macOS."}
 	home.jsonLD = []any{s.app(home, "", nil), s.website(), faqLD(homeFAQ)}
 	list := &Page{Path: "databases/", Template: "databases.html", Title: "Supported databases — Lumino",
-		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Redis, Cassandra, Trino and more.",
+		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Redis, NATS, Cassandra, Trino and more.",
 		Crumbs:      []Crumb{{"Databases", "databases/"}}}
 	list.jsonLD = []any{s.breadcrumbs(list)}
 	vs := &Page{Path: "lumino-vs-dbeaver/", Template: "dbeaver.html", Title: "Lumino vs DBeaver: a native, lighter DBeaver alternative",

@@ -49,7 +49,11 @@ type keyDetail struct {
 	gen     int
 	err     error
 
+	hist *keyHistory // shown instead of the content
+
 	name, ttl widget.Editor // new key
+
+	histBtn, purgeBtn, restoreBtn, backBtn widget.Clickable
 
 	refBtn, ttlBtn, renBtn, delBtn, conBtn, logBtn, copyBtn       widget.Clickable
 	addBtn, rowDelBtn, saveBtn, revertBtn, valueBtn, clearBtn, xb widget.Clickable
@@ -78,6 +82,9 @@ func newKeyDetail(t *KeysTab) *keyDetail {
 }
 
 func (d *keyDetail) focused(gtx C) bool {
+	if d.hist != nil && (d.hist.grid.Focused(gtx) || d.hist.value.focused(gtx)) {
+		return true
+	}
 	return gtx.Focused(&d.filter) || gtx.Focused(&d.name) || gtx.Focused(&d.ttl) || d.grid.Focused(gtx) || d.value.focused(gtx)
 }
 
@@ -131,7 +138,7 @@ func (d *keyDetail) leave(then func()) {
 
 func (d *keyDetail) close() {
 	d.gen++
-	d.key, d.opened, d.create, d.data, d.err, d.loading, d.reload = "", false, false, nil, nil, false, false
+	d.key, d.opened, d.create, d.data, d.err, d.loading, d.reload, d.hist = "", false, false, nil, nil, false, false, nil
 }
 
 func (d *keyDetail) disconnected() {
@@ -145,7 +152,7 @@ func (d *keyDetail) open(key string) {
 		d.data = nil // the elements of another key
 		d.facts = nil
 	}
-	d.key, d.opened, d.create = key, true, false
+	d.key, d.opened, d.create, d.hist = key, true, false, nil
 	d.read(false)
 }
 
@@ -206,7 +213,7 @@ func (d *keyDetail) read(more bool) {
 			}
 			if errors.Is(err, db.ErrKeyNotFound) {
 				d.t.removed(key)
-				d.data, d.err = nil, errors.New("this key no longer exists (deleted or expired)")
+				d.data, d.err = nil, &db.Error{Msg: "this key no longer exists (deleted or expired)", Err: db.ErrKeyNotFound}
 				return
 			}
 			if err != nil {
@@ -447,6 +454,9 @@ func (d *keyDetail) save() {
 		return
 	}
 	e := db.KeyEdit{Key: d.key, Type: d.typ.Name, Create: d.create, Ops: d.ops()}
+	if !d.create {
+		e.Rev = d.info.Rev
+	}
 	if err := d.check(e.Ops); err != nil {
 		d.a.flash(err.Error(), true)
 		return
@@ -519,28 +529,57 @@ func (d *keyDetail) review(title string, e db.KeyEdit, done func()) {
 }
 
 func (d *keyDetail) editTTL() {
+	if why := d.t.traits.NoTTL; why != "" {
+		d.a.overlay = newMessage(d.a, "No expiration for single keys", why, false)
+		return
+	}
 	cur := ""
 	if left := d.ttlLeft(); left >= 0 {
 		cur = db.FormatTTL(left)
 	}
-	f := newFormDialog(d.a, nil, "Expiration of "+d.display(), "The key is deleted when the time is over.", func(v []string) error {
+	f := newFormDialog(d.a, nil, "Expiration of "+d.display(), strings.TrimSpace("The key is deleted when the time is over. "+d.t.traits.TTLNote), func(v []string) error {
 		ttl, err := db.ParseTTL(v[0])
 		if err != nil {
 			return err
 		}
-		d.review("Change the expiration of "+d.display(), db.KeyEdit{Key: d.key, Type: d.info.Type, TTL: &ttl}, func() { d.open(d.key) })
+		d.review("Change the expiration of "+d.display(), db.KeyEdit{Key: d.key, Type: d.info.Type, TTL: &ttl, Rev: d.info.Rev}, func() { d.open(d.key) })
 		return nil
 	}, plainField("Expires in (empty = never)", "90s, 15m, 36h, 7d…", cur, false))
 	d.a.overlay = f
 }
 
+// copyKey writes the value under a new name, where renaming isn't safe.
+func (d *keyDetail) copyKey(why string) {
+	if d.data == nil || !d.typ.Single || d.cut || len(d.data.rs.rows) == 0 {
+		d.a.flash("The value wasn't read whole: it can't be copied from here", true)
+		return
+	}
+	val := slices.Clone(d.data.rs.rows[0])
+	f := newFormDialog(d.a, nil, "Copy "+d.display()+" to a new key", why, func(v []string) error {
+		if v[0] == "" || v[0] == d.key {
+			return errors.New("type another name")
+		}
+		ttl := time.Duration(db.NoTTL)
+		if left := d.ttlLeft(); left > 0 && d.t.traits.NoTTL == "" {
+			ttl = left
+		}
+		d.review("Copy to "+v[0], db.KeyEdit{Key: v[0], Type: d.info.Type, Create: true, Ops: []db.KeyOp{{New: val}}, TTL: &ttl}, func() { d.t.showKey(v[0]) })
+		return nil
+	}, plainField("New name", "", d.key, false))
+	d.a.overlay = f
+}
+
 func (d *keyDetail) rename() {
+	if why := d.t.traits.NoRename; why != "" {
+		d.copyKey(why)
+		return
+	}
 	old := d.key
 	f := newFormDialog(d.a, nil, "Rename "+d.display(), "", func(v []string) error {
 		if v[0] == "" || v[0] == old {
 			return errors.New("type another name")
 		}
-		d.review("Rename "+d.display(), db.KeyEdit{Key: old, Type: d.info.Type, Rename: v[0]}, func() {
+		d.review("Rename "+d.display(), db.KeyEdit{Key: old, Type: d.info.Type, Rename: v[0], Rev: d.info.Rev}, func() {
 			d.t.removed(old)
 			d.t.showKey(v[0])
 		})
@@ -597,11 +636,27 @@ func (d *keyDetail) clicks(gtx C) {
 	if d.renBtn.Clicked(gtx) && a.allowMutation(d.t.connID, "Renaming a key") {
 		d.leave(d.rename)
 	}
+	if d.histBtn.Clicked(gtx) {
+		if d.hist != nil {
+			d.hist = nil
+		} else {
+			d.leave(d.showHistory)
+		}
+	}
+	if d.backBtn.Clicked(gtx) {
+		d.open(d.key)
+	}
+	if d.restoreBtn.Clicked(gtx) {
+		d.restore()
+	}
+	if d.purgeBtn.Clicked(gtx) {
+		d.t.dropKeys([]string{d.key}, "this key", true)
+	}
 	if d.delBtn.Clicked(gtx) {
 		d.t.deleteKeys([]string{d.key}, "this key")
 	}
 	if d.conBtn.Clicked(gtx) && kb != nil {
-		a.newConsole(d.t.connID, d.t.schema, kb.ReadStatement(d.key, d.info.Type))
+		a.newConsole(d.t.connID, d.t.schema, kb.ReadStatement(d.t.schema, d.key, d.info.Type))
 	}
 	if d.logBtn.Clicked(gtx) {
 		a.openLog(d.t.connID, d.t.schema, d.key)
@@ -665,10 +720,17 @@ func (d *keyDetail) Layout(gtx C) D {
 			})
 		}),
 		layout.Rigid(func(gtx C) D { return hline(gtx, pal.Border) }),
-		layout.Rigid(d.layoutBar),
+		layout.Rigid(func(gtx C) D {
+			if d.hist != nil {
+				return d.layoutHistoryBar(gtx)
+			}
+			return d.layoutBar(gtx)
+		}),
 		layout.Flexed(1, func(gtx C) D {
 			gtx.Constraints.Min = gtx.Constraints.Max
 			switch {
+			case d.hist != nil:
+				return d.hist.layout(gtx, a)
 			case d.err != nil:
 				return inset(12).Layout(gtx, func(gtx C) D {
 					gtx.Constraints.Min = image.Point{}
@@ -738,7 +800,7 @@ func (d *keyDetail) layoutHead(gtx C) D {
 			}
 		}
 		if d.info.Size >= 0 {
-			facts = append(facts, db.HumanBytes(d.info.Size)+" in memory")
+			facts = append(facts, db.HumanBytes(d.info.Size)+" "+d.t.stored())
 		}
 		for _, f := range d.facts {
 			facts = append(facts, strings.ToLower(f[0])+" "+f[1])
@@ -747,12 +809,27 @@ func (d *keyDetail) layoutHead(gtx C) D {
 	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 		layout.Rigid(func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Rigid(func(gtx C) D { return d.t.typeBadge(gtx, d.info.Type, 0) }),
+				layout.Rigid(func(gtx C) D {
+					if d.t.oneType() {
+						return mdi(gtx, icKey, pal.Accent, 14)
+					}
+					return d.t.typeBadge(gtx, d.info.Type, 0)
+				}),
 				layout.Rigid(layout.Spacer{Width: 8}.Layout),
 				layout.Flexed(1, func(gtx C) D { return a.tipLbl(gtx, "keyname", fontMono, 13.5, pal.TextBright, d.display()) }),
 				layout.Rigid(func(gtx C) D { return iconOnly(gtx, &d.copyBtn, icCopyText, 15) }),
 				layout.Rigid(func(gtx C) D { return iconOnly(gtx, &d.refBtn, icRefresh, 15) }),
 				layout.Rigid(func(gtx C) D { return iconOnly(gtx, &d.conBtn, icConsole, 15) }),
+				layout.Rigid(func(gtx C) D {
+					if _, ok := db.As[db.KeyHistorian](a.connState(d.t.connID).conn); !ok {
+						return D{}
+					}
+					c := colorNRGBA{}
+					if d.hist != nil {
+						c = pal.Selected
+					}
+					return pillButton(gtx, th, &d.histBtn, icHistory, "History", pal.Text, c)
+				}),
 				layout.Rigid(func(gtx C) D {
 					if ro {
 						return D{}
@@ -767,7 +844,9 @@ func (d *keyDetail) layoutHead(gtx C) D {
 		layout.Rigid(layout.Spacer{Height: 4}.Layout),
 		layout.Rigid(func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx C) D { return lbl(gtx, th, fontSans, 11.5, pal.TextDim, strings.Join(facts, "  ·  ")) }),
+				layout.Flexed(1, func(gtx C) D {
+					return a.tipLbl(gtx, "keyfacts", fontSans, 11.5, pal.TextDim, strings.Join(facts, "  ·  "))
+				}),
 				layout.Rigid(func(gtx C) D {
 					if !d.typ.Log {
 						return D{}
@@ -780,7 +859,7 @@ func (d *keyDetail) layoutHead(gtx C) D {
 					if left >= 0 && left < time.Minute {
 						c = pal.Warn
 					}
-					return pillButton(gtx, th, &d.ttlBtn, icHistory, ttl, c, pal.Hover)
+					return pillButton(gtx, th, &d.ttlBtn, icBell, ttl, c, pal.Hover)
 				}),
 			)
 		}),
@@ -823,6 +902,9 @@ func (d *keyDetail) layoutNew(gtx C) D {
 				layout.Flexed(1, func(gtx C) D { return textField(gtx, th, &d.name, "name of the new key", true) }),
 				layout.Rigid(layout.Spacer{Width: 8}.Layout),
 				layout.Rigid(func(gtx C) D {
+					if d.t.traits.NoTTL != "" {
+						return D{}
+					}
 					gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(150), gtx.Dp(150)
 					return textField(gtx, th, &d.ttl, "expires in: never", false)
 				}),
@@ -830,7 +912,12 @@ func (d *keyDetail) layoutNew(gtx C) D {
 			)
 		}),
 		layout.Rigid(layout.Spacer{Height: 6}.Layout),
-		layout.Rigid(func(gtx C) D { return segmented(gtx, th, d.typeBtns[:len(types)], labels, sel) }),
+		layout.Rigid(func(gtx C) D {
+			if len(types) == 1 {
+				return D{}
+			}
+			return segmented(gtx, th, d.typeBtns[:len(types)], labels, sel)
+		}),
 	)
 }
 

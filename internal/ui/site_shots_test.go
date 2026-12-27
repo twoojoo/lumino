@@ -217,6 +217,75 @@ func TestUISiteRedisScreenshots(t *testing.T) {
 	h.shot("stream")
 }
 
+// TestUISiteNATSScreenshots renders a stream and the history of a key on the
+// disposable NATS of scripts/dbs.
+func TestUISiteNATSScreenshots(t *testing.T) {
+	out := os.Getenv("LUMINO_SITE_SHOTS")
+	if out == "" {
+		t.Skip("LUMINO_SITE_SHOTS not set (make site-shots)")
+	}
+	out, _ = filepath.Abs(out)
+	h := newBrokerHarness(t, "nats", func(cfg *db.Config) { cfg.Name = "shop" })
+	h.fresh(siteNATSFixture(), "stream ORDERS", "stream PAYMENTS", "kv config", "kv sessions", "object invoices")
+	h.dir = out
+	h.setWindow(1440, 820, 2)
+	a := h.a
+	for _, ty := range []db.ObjectType{db.ObjStream, db.ObjBucket, db.ObjBlobStore} {
+		a.sidebar.expand(folderKey(h.id, metaKey{}, ty), true)
+	}
+	h.row("invoices")
+	lt := a.openLog(h.id, "", "ORDERS")
+	h.waitFor("messages", func() bool { return len(lt.list.msgs) > 0 })
+	lt.startFollow()
+	h.waitFor("live", func() bool { return lt.live })
+	lt.list.grid.SelectCell(1, 4)
+	lt.list.value.open = true
+	h.settle(300 * time.Millisecond)
+	a.status = ""
+	h.shot("jetstream")
+	lt.unfollow()
+
+	kt := a.openKeys(h.id, "config", "")
+	h.waitFor("keys", func() bool { return kt.finished })
+	kt.expanded["shop."] = true
+	d := h.openKey(kt, "shop.checkout")
+	d.showHistory()
+	h.waitFor("history", func() bool { return d.hist != nil && len(d.hist.revs) == 4 })
+	h.settle(300 * time.Millisecond)
+	a.status = ""
+	h.shot("kv-history")
+}
+
+// siteNATSFixture is the messaging of the shop.
+func siteNATSFixture() string {
+	var b strings.Builder
+	b.WriteString(`stream add ORDERS --subjects 'orders.>'
+stream add PAYMENTS --subjects 'payments.>'
+consumer add ORDERS billing --filter 'orders.*.paid'
+consumer add ORDERS shipping
+kv add config --history 10
+kv add sessions
+object add invoices
+`)
+	for i := range 40 {
+		status := []string{"created", "paid", "shipped"}[i%3]
+		fmt.Fprintf(&b, "pub orders.%d.%s '{\"order\": %d, \"customer\": \"%s\", \"items\": [\"%s\"], \"total\": %d.90}' -H 'Trace-Id: %x' --jetstream\n",
+			900+i/3, status, 900+i/3, []string{"Ada Lovelace", "Alan Turing", "Grace Hopper", "Ken Thompson"}[i/3%4],
+			[]string{"KB-01", "MS-02", "HS-03", "MN-27"}[i/3%4], 20+(i/3*37)%300, 0x7f3a01+i/3*7919)
+	}
+	b.WriteString(`kv put config shop.checkout '{"currency": "EUR", "free_shipping_over": 80}'
+kv put config shop.checkout '{"currency": "EUR", "free_shipping_over": 60}'
+kv put config shop.checkout '{"currency": "EUR", "free_shipping_over": 50}'
+kv put config shop.checkout '{"currency": "EUR", "free_shipping_over": 50, "guest": true}'
+kv put config shop.banner 'Free shipping this week'
+kv put config shop.languages '["it", "en", "de"]'
+kv put config mail.sender shop@example.com
+kv put config mail.retries 5
+kv put config limits.cart 50
+kv put sessions 9f86d081 '{"customer": 7}'`)
+	return b.String()
+}
+
 // siteRedisFixture is the cache of the shop.
 func siteRedisFixture() string {
 	names := []string{"Ada Lovelace", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Margaret Hamilton", "Donald Knuth", "Barbara Liskov", "Ken Thompson"}
