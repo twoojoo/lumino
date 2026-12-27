@@ -17,19 +17,23 @@ type Capabilities struct {
 	Transactions bool
 	// DDLCommits: DDL commits the open transaction by itself (MySQL,
 	// Oracle): a rollback can't undo it.
-	DDLCommits  bool
-	ReadOnlyTx  bool // the server can enforce read-only sessions
-	Cancel      bool // a running statement can be cancelled
-	ForeignKeys bool
-	Sequences   bool
-	Functions   bool
-	Procedures  bool
-	Triggers    bool
-	Views       bool
-	MatViews    bool
-	Insert      bool // row editing in the grid
-	Update      bool
-	Delete      bool
+	DDLCommits bool
+	ReadOnlyTx bool // the server can enforce read-only sessions
+	Cancel     bool // a running statement can be cancelled
+	// UncheckedBatches: statements need no separator and the server has no
+	// read-only sessions (SQL Server), so checking the text is the only guard
+	// against hidden writes. The assistant doesn't run its own queries there.
+	UncheckedBatches bool
+	ForeignKeys      bool
+	Sequences        bool
+	Functions        bool
+	Procedures       bool
+	Triggers         bool
+	Views            bool
+	MatViews         bool
+	Insert           bool // row editing in the grid
+	Update           bool
+	Delete           bool
 	// EditNeedsWarning: updates/deletes are asynchronous mutations or
 	// otherwise unusual (ClickHouse ALTER … UPDATE); the UI warns first.
 	EditNeedsWarning string

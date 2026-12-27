@@ -59,8 +59,21 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 		}
 		ws = append(ws, w)
 	}
-	if len(ws) == 0 {
+	if len(ws) == 0 && !slices.ContainsFunc(toks, func(t ctok) bool { return t.text != ";" }) {
 		return StmtRead // comments only
+	}
+	// a statement starts with a keyword: anything else is text the lexer
+	// doesn't understand ([proc] 'arg' is a call on SQL Server)
+	for _, t := range toks {
+		if t.kind == sqlx.TWord {
+			break
+		}
+		if t.text != ";" && t.text != "(" {
+			return StmtWrite
+		}
+	}
+	if len(ws) == 0 {
+		return StmtWrite
 	}
 	words := make([]string, len(ws))
 	for i, w := range ws {
@@ -88,6 +101,8 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 			if w.next == "(" {
 				k = max(k, StmtWrite)
 			}
+		case o != nil && o.GoBatches && (w.text == "EXEC" || w.text == "EXECUTE"):
+			k = max(k, StmtWrite) // reserved in T-SQL: EXEC('…'), EXEC @p
 		case !w.verbLike():
 		case w.text == "DROP" || w.text == "TRUNCATE":
 			if !definer {

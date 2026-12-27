@@ -97,6 +97,57 @@ func TestToolsDirect(t *testing.T) {
 	}
 }
 
+// uncheckedConn is a database where the text of a query can't be trusted.
+type uncheckedConn struct{ db.Conn }
+
+func (c uncheckedConn) Caps() db.Capabilities {
+	k := c.Conn.Caps()
+	k.UncheckedBatches = true
+	return k
+}
+
+func TestUncheckedBatches(t *testing.T) {
+	tl := &Tools{Conn: uncheckedConn{sqliteConn(t)}, Schema: "main", AllowQueries: true}
+	for _, s := range tl.Specs() {
+		if s.Name == "run_query" || s.Name == "explain" {
+			t.Errorf("%s offered", s.Name)
+		}
+	}
+	for _, name := range []string{"run_query", "explain"} {
+		if out, err := call(t, tl, name, map[string]any{"sql": "SELECT 1"}); err == nil {
+			t.Errorf("%s ran: %s", name, out)
+		}
+	}
+	if out, err := call(t, tl, "sample_rows", map[string]any{"table": "users"}); err != nil || !strings.Contains(out, "ada") {
+		t.Errorf("sample_rows: %v %s", err, out)
+	}
+}
+
+func TestCRInLineComment(t *testing.T) {
+	c := sqliteConn(t)
+	tl := &Tools{Conn: c, Schema: "main", AllowQueries: true}
+	for q, ok := range map[string]bool{
+		"SELECT 1 --\r, 2":                          false,
+		"(--\rSELECT 1)":                            false,
+		"SELECT 1 /* */--\r":                        true, // nothing after it
+		"SELECT 1 /* */--\r, 2":                     false,
+		"SELECT 1 /*\n*/--\r, 2":                    false,
+		"SELECT 1 /*\n*/\n--\r, 2":                  false,
+		"SELECT 1 --\r\r\n, 2":                      false,
+		"SELECT 1 -- c\r\n, 2":                      true,
+		"SELECT count(*) FROM users\r":              true,
+		"SELECT\r1":                                 true,
+		"SELECT replace(name, '\r', '') FROM users": true,
+		"SELECT '--\r'":                             true,
+		"SELECT 1 /* a\rb */":                       true,
+	} {
+		_, err := call(t, tl, "run_query", map[string]any{"sql": q})
+		if (err == nil) != ok {
+			t.Errorf("%q: %v", q, err)
+		}
+	}
+}
+
 // TestAgentWithTools drives a whole tool loop against a mock
 // OpenAI-compatible server.
 func TestAgentWithTools(t *testing.T) {

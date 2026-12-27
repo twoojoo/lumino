@@ -173,6 +173,7 @@ SELECT d, (SELECT count(*) FROM orders WHERE date(created_at) = d) AS orders FRO
 			"Navigator with schemas, tables, views, functions, procedures, sequences and triggers.",
 			"Server-side cancel of running queries.",
 			"Inline editing with SQL review, manual transactions per console.",
+			"SQL Server has no read-only sessions: read-only connections are guarded by Lumino's own statement checks, and the AI assistant proposes queries instead of running them.",
 			"TLS encryption and SSH tunnels.",
 		},
 		ExampleTitle: "Batches with GO",

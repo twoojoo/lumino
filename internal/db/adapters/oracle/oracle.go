@@ -207,20 +207,14 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	if service == "" {
 		service = "FREEPDB1"
 	}
-	opts := map[string]string{"PROGRAM": "lumino", "CONNECT TIMEOUT": "15"}
-	switch cfg.TLS.Mode {
-	case "require":
-		opts["SSL"], opts["SSL VERIFY"] = "true", "false"
-	case "verify-ca", "verify-full":
-		opts["SSL"], opts["SSL VERIFY"] = "true", "true"
-		if cfg.TLS.CAFile != "" {
-			return nil, errors.New("Oracle TLS with a custom CA needs a wallet: set the WALLET parameter to the wallet directory")
-		}
+	opts, err := driverOptions(cfg)
+	if err != nil {
+		return nil, err
 	}
-	for k, v := range cfg.Params {
-		opts[k] = v
+	dsn, err := dataSource(host, port, service, cfg.User, cfg.Password, opts)
+	if err != nil {
+		return nil, err
 	}
-	dsn := go_ora.BuildUrl(host, port, service, cfg.User, cfg.Password, opts)
 	sdb, err := sql.Open("oracle", dsn)
 	if err != nil {
 		return nil, err
