@@ -88,7 +88,7 @@ main > .names { margin-top: clamp(36px, 4.5vw, 60px); position: relative; displa
 .belt a { color: var(--text); text-decoration: none; }
 .belt a:hover, .belt a:focus-visible { color: var(--bright); }
 .belt a:focus-visible { outline-offset: 1px; }
-.names:has(.belt:hover, .belt :focus-visible, :checked) .belt ul { animation-play-state: paused; }
+.names:has(.belt :focus-visible, :checked) .belt ul { animation-play-state: paused; }
 @keyframes belt { to { transform: translateX(-100%); } }
 /* pause / play */
 .hold { position: absolute; right: 8px; top: 50%; translate: 0 -50%; display: grid; }
