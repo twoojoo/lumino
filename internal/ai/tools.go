@@ -196,7 +196,7 @@ func (t *Tools) Run(ctx context.Context, call ToolCall) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return clip(RedactText(s)), nil
+		return clip(redactStatement(lang, s)), nil
 	case "sample_rows":
 		ref, err := t.findObject(ctx, t.schema(a.Schema), a.Table)
 		if err != nil {

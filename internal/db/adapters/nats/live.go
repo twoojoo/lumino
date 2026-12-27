@@ -3,6 +3,7 @@ package nats
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -69,6 +70,66 @@ const (
 // Subscribe uses a connection of its own: a burst of messages must not
 // close the one of the other views.
 func (c *conn) Subscribe(ctx context.Context, _ string, subjects []string, ready func(), fn func(db.Message)) error {
+	return c.subscribe(ctx, subjects, ready, fn, nil)
+}
+
+// deliveries refuses subjects where a push consumer delivers: listening
+// there makes the server deliver (and, for some streams, delete) messages
+// meant for an application. Only the very same subject does it: the server
+// ignores wildcards when it looks for the clients of a consumer. known is
+// false when this user can't list the consumers.
+func (c *conn) deliveries(ctx context.Context, subjects []string) (known bool, err error) {
+	subjects = slices.DeleteFunc(slices.Clone(subjects), func(s string) bool {
+		return slices.ContainsFunc(strings.Split(s, "."), func(p string) bool { return p == "*" || p == ">" })
+	})
+	if len(subjects) == 0 {
+		return true, nil
+	}
+	l, err := c.streams(ctx)
+	switch {
+	case noJetStream(err):
+		return true, nil
+	case isDenied(err):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("looking for consumers delivering on these subjects: %w", err)
+	}
+	known = true
+	var mx sync.Mutex
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	for _, si := range l {
+		if !si.silent && si.State.Consumers == 0 {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			cs, e := c.consumers(ctx, si.Config.Name)
+			mx.Lock()
+			defer mx.Unlock()
+			switch {
+			case e == nil, hasCode(e, errStreamNotFound):
+			case isDenied(e):
+				known = false
+			default:
+				err = errors.Join(err, fmt.Errorf("looking for consumers delivering on these subjects: %w", e))
+			}
+			known = known && !si.silent
+			for _, ci := range cs {
+				if known = known && !ci.silent; ci.Config.DeliverGroup == "" && slices.Contains(subjects, ci.Config.DeliverSubject) {
+					err = &db.Error{Msg: "not subscribed: the consumer " + ci.Name + " of the stream " + si.Config.Name + " delivers on " + ci.Config.DeliverSubject +
+						", and listening there would take the messages of its application", Hint: "Read the messages of the stream " + si.Config.Name + " instead: that changes nothing."}
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return known, err
+}
+
+func (c *conn) subscribe(ctx context.Context, subjects []string, ready func(), fn func(db.Message), note func(string)) error {
 	if len(subjects) == 0 {
 		return errors.New("type a subject")
 	}
@@ -79,9 +140,16 @@ func (c *conn) Subscribe(ctx context.Context, _ string, subjects []string, ready
 		}
 	}
 	for i, s := range subjects {
-		if !slices.ContainsFunc(subjects, func(o string) bool { return o != s && covers(o, s) }) && !slices.Contains(subjects[:i], s) {
+		if !slices.ContainsFunc(subjects, func(o string) bool { return o != s && covers(o, s) && !(wild(o) && c.internal(s)) }) && !slices.Contains(subjects[:i], s) {
 			pats = append(pats, s)
 		}
+	}
+	known, err := c.deliveries(ctx, pats)
+	if err != nil {
+		return err
+	}
+	if !known && note != nil {
+		note("This user can't see all the consumers: if one delivers on these subjects, its messages were taken by this subscription.")
 	}
 	ctx, fail := context.WithCancelCause(ctx)
 	defer fail(nil)
@@ -112,7 +180,6 @@ func (c *conn) Subscribe(ctx context.Context, _ string, subjects []string, ready
 			return c.mapError(err)
 		}
 	}
-	wild := func(p string) bool { return p[0] == '*' || p[0] == '>' }
 	wanted := func(m *natsgo.Msg) bool {
 		hidden := c.internal(m.Subject)
 		i := index[m.Sub.Subject]
@@ -197,6 +264,9 @@ func (c *conn) Subscribe(ctx context.Context, _ string, subjects []string, ready
 		}
 	}
 }
+
+// wild reports whether a pattern takes subjects of any kind.
+func wild(p string) bool { return p[0] == '*' || p[0] == '>' }
 
 // c2opts copies what dialing needs.
 func c2opts(c *conn) *conn { return &conn{cfg: c.cfg, nc: c.nc} }

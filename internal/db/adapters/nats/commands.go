@@ -338,6 +338,9 @@ func list(ctx context.Context, c *conn, keep func(string) bool, pre string) (*re
 				row[2] = duration(s.Config.MaxAge)
 			}
 		}
+		if s.silent {
+			row = db.Row{row[0], notAnswering, nil, nil, nil, nil, nil}
+		}
 		r.rows = append(r.rows, row)
 	}
 	return r, nil
@@ -365,10 +368,10 @@ func revise(ctx context.Context, c *conn, a *call) (*result, error) {
 		if !b.si.Config.AllowTTL {
 			return nil, errors.New("this bucket doesn't take expirations of single keys (limit_marker_ttl is off)")
 		}
-		if err := c.expires(ctx, b, key, d); err != nil {
-			return nil, err
-		}
 		h.Set(hdrTTL, ttlHeader(d))
+	}
+	if err := c.uncovers(ctx, b, key, h); err != nil {
+		return nil, err
 	}
 	data := []byte(a.arg(2))
 	var seq uint64
@@ -948,7 +951,54 @@ func classify(args []string) db.StmtKind {
 	if a.cmd.path == "kv del" && len(a.args) == 1 {
 		return db.StmtDestructive
 	}
+	if a.cmd.kind < db.StmtDestructive && a.destroys() {
+		return db.StmtDestructive
+	}
 	return a.cmd.kind
+}
+
+// destroys finds the commands that delete data in a roundabout way: raw
+// calls of the API, headers replacing the messages before, lower limits.
+func (a *call) destroys() bool {
+	switch a.cmd.path {
+	case "pub", "request":
+		for _, h := range a.flags["header"] {
+			if k, _, _ := strings.Cut(h, ":"); strings.EqualFold(strings.TrimSpace(k), hdrRollup) {
+				return true
+			}
+		}
+		return apiDestroys(a.arg(0))
+	case "stream edit", "kv edit", "object edit":
+		for f := range a.flags {
+			switch f {
+			case "config", "ttl", "history", "retention":
+				return true
+			}
+			if strings.HasPrefix(f, "max-") && f != "max-msg-size" && f != "max-value-size" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// apiDestroys reports whether a request to subject deletes something; the
+// prefix of the API can be of a domain or of another account.
+func apiDestroys(subject string) bool {
+	parts := strings.Split(subject, ".")
+	if parts[0] == "$SYS" {
+		return slices.Contains([]string{"KICK", "LDM", "RELOAD", "PURGE", "DELETE", "UPDATE"}, parts[len(parts)-1])
+	}
+	for i := 1; i < len(parts); i++ {
+		switch parts[i-1] {
+		case "STREAM", "CONSUMER", "MSG", "PEER", "SERVER", "ACCOUNT":
+			switch parts[i] {
+			case "DELETE", "PURGE", "RESTORE", "RESET", "REMOVE", "UPDATE":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 var (

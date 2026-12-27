@@ -279,6 +279,14 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 		ready()
 	}
 	next := si.State.LastSeq + 1
+	// these streams delete what was acknowledged, before it is read here too
+	vanish := subject == "" && si.Config.Retention != "" && si.Config.Retention != "limits"
+	missed := func(upTo uint64) int64 {
+		if !vanish || upTo <= next {
+			return 0
+		}
+		return int64(upTo - next)
+	}
 	const fast, slow = 250 * time.Millisecond, time.Second
 	pause, idle := fast, 0
 	for {
@@ -296,8 +304,10 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 			if m.Seq < next { // the stream was created again
 				return false
 			}
+			msg := m.message()
+			msg.Lost = missed(m.Seq)
 			next, got = m.Seq+1, true
-			fn(m.message())
+			fn(msg)
 			return ctx.Err() == nil
 		})
 		switch {
@@ -323,6 +333,9 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 				if fresh, e := c.stream(ctx, log); e == nil {
 					if si = fresh; fresh.State.LastSeq+1 < next { // created again
 						next = 1
+					} else if n := missed(fresh.State.LastSeq + 1); n > 0 {
+						fn(db.Message{Lost: n})
+						next = fresh.State.LastSeq + 1
 					}
 				} else if ctx.Err() == nil && hasCode(e, errStreamNotFound) {
 					return e
@@ -339,6 +352,10 @@ func (c *conn) LogConsumers(ctx context.Context, _, log string) ([]db.LogConsume
 	}
 	out := make([]db.LogConsumer, 0, len(cs))
 	for _, ci := range cs {
+		if ci.silent {
+			out = append(out, db.LogConsumer{Name: ci.Name, State: notAnswering})
+			continue
+		}
 		lc := db.LogConsumer{Name: ci.Name, Position: strconv.FormatUint(ci.Delivered.Stream, 10), Consumers: ci.Waiting,
 			Pending: ci.AckPending, Lag: int64(ci.Pending), Redelivered: ci.Redelivered}
 		var st []string

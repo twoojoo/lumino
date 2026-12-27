@@ -140,6 +140,10 @@ type URLParser interface {
 	ParseURL(u string) (cfg Config, ok bool, err error)
 }
 
+// ConfigChecker is implemented by drivers refusing settings before they are
+// saved (a password where it would be stored in clear, for one).
+type ConfigChecker interface{ CheckConfig(cfg *Config) error }
+
 // Driver opens connections to one kind of database.
 type Driver interface {
 	Info() Info

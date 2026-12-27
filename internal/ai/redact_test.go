@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/twoojoo/lumino/internal/db"
+	"github.com/twoojoo/lumino/internal/db/adapters/nats"
 )
 
 func TestRedactText(t *testing.T) {
@@ -71,5 +72,28 @@ func TestRedactCell(t *testing.T) {
 	const plain = `{"b": 1,  "a": "x"}`
 	if got := redactCell(plain, db.KindText); got != plain {
 		t.Error(got)
+	}
+}
+
+func TestRedactStatement(t *testing.T) {
+	in := `stream add A --config '{"metadata":{"password":"correct horse battery","passphrase":"hunter2x","nkey":"abcdefgh","db_auth":"zzzzzz"},"name":"A"}'`
+	for _, s := range []string{in, strings.ReplaceAll(in, `horse`, `ho\"rse`)} {
+		got := redactStatement(nats.Language(), s)
+		for _, leak := range []string{"correct", "rse", "battery", "hunter2x", "abcdefgh", "zzzzzz"} {
+			if strings.Contains(got, leak) {
+				t.Errorf("leaked %s: %s", leak, got)
+			}
+		}
+		if !strings.HasPrefix(got, "stream add A --config") {
+			t.Error(got)
+		}
+	}
+	for _, s := range []string{"password: correct horse battery", `x: 1, "passphrase": "correct horse battery"`, `secret = 'correct horse battery'`} {
+		if got := RedactText(s); strings.Contains(got, "horse") || strings.Contains(got, "battery") {
+			t.Error(got)
+		}
+	}
+	if s := `"password": "", CREATE TABLE t (password text NOT NULL, note text)`; RedactText(s) != s {
+		t.Error(RedactText(s))
 	}
 }

@@ -145,8 +145,12 @@ func (Driver) ParseURL(s string) (db.Config, bool, error) {
 			cfg.Params[k] = v
 		}
 	}
-	return cfg, true, nil
+	return cfg, true, checkMonitor(cfg.Param(paramMonitor))
 }
+
+// CheckConfig refuses a password in the monitoring URL: it would be saved
+// in clear.
+func (Driver) CheckConfig(cfg *db.Config) error { return checkMonitor(cfg.Param(paramMonitor)) }
 
 // servers are the URLs of the configured servers.
 func servers(cfg *db.Config) []string {
@@ -247,6 +251,7 @@ type conn struct {
 
 	mx      sync.Mutex
 	waiters map[*waiter]bool
+	answers map[string]int    // servers that answered a request to all of them, by subject
 	scans   map[string]string // consumers of the open listings → stream
 }
 

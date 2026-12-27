@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"golang.org/x/crypto/ssh"
 
 	"github.com/twoojoo/lumino/internal/ai"
@@ -463,5 +465,49 @@ kv put t-ai conf '{"db": {"password": "leak-conf"}, "user": "ada"}'`)
 	}()
 	if err != nil || len(cs) != 1 || cs[0].Lag != 4 {
 		t.Fatalf("the assistant changed a consumer: %+v %v", cs, err)
+	}
+}
+
+// TestNATSNotAnswering: what the servers of a cluster only know the name of
+// is listed as such. A made-up JetStream domain answers like a cluster that
+// lost a server.
+func TestNATSNotAnswering(t *testing.T) {
+	cfg := dbtest.BrokerTargets()["nats"].Config
+	nc, err := natsgo.Connect(fmt.Sprintf("nats://%s:%d", cfg.Host, cfg.Port), natsgo.UserInfo(cfg.User, cfg.Password))
+	if err != nil {
+		t.Skipf("%v (scripts/dbs/dbs.sh up)", err)
+	}
+	defer nc.Close()
+	const pre = "$JS.t-fake.API."
+	if _, err := nc.Subscribe(pre+">", func(m *natsgo.Msg) {
+		out := `{"type": "io.nats.jetstream.api.v1.account_info_response"}`
+		switch strings.TrimPrefix(m.Subject, pre) {
+		case "STREAM.LIST":
+			out = `{"total": 3, "offset": 0, "limit": 256, "missing": ["LOST", "KV_lost"], "streams": [{"config": {"name": "S"}, "state": {"messages": 1}}]}`
+		case "CONSUMER.LIST.S":
+			out = `{"total": 2, "offset": 0, "limit": 256, "missing": ["gone"], "consumers": [{"stream_name": "S", "name": "c", "config": {"ack_policy": "none"}}]}`
+		}
+		_ = m.Respond([]byte(out))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nc.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Params = map[string]string{"domain": "t-fake"}
+	conn := dbtest.OpenBroker(t, cfg)
+	l, err := conn.Catalog().Objects(context.Background(), db.ObjectRef{})
+	if err != nil || len(l) != 3 {
+		t.Fatal(l, err)
+	}
+	for _, o := range l {
+		if (o.Extra == "unavailable") != (strings.EqualFold(o.Ref.Name, "lost")) {
+			t.Errorf("%+v", o)
+		}
+	}
+	log, _ := db.As[db.MessageLog](conn)
+	cs, err := log.LogConsumers(context.Background(), "", "S")
+	if err != nil || len(cs) != 2 || cs[0].State == cs[1].State || !strings.Contains(cs[1].State, "unavailable") {
+		t.Fatal(cs, err)
 	}
 }

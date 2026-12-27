@@ -31,6 +31,7 @@ type KeyInfo struct {
 	Type string
 	TTL  time.Duration // NoTTL = doesn't expire
 	Size int64         // bytes in memory, -1 = unknown
+	Rev  string        // version of the value read by ReadKey ("" = the store has none)
 }
 
 // KeyQuery filters a scan of the keys.
@@ -91,6 +92,9 @@ type KeyEdit struct {
 	TTL           *time.Duration // NoTTL removes the expiration
 	Rename        string         // new name ("" = unchanged); never overwrites
 	Delete        bool
+	// Rev is the version the user saw (KeyInfo.Rev): when the store has
+	// versions, the edit is refused if the key has another one ("" = any).
+	Rev string
 }
 
 // KeyBrowser is implemented by connections to key-value stores. db is a
@@ -118,6 +122,10 @@ type KeyBrowser interface {
 	ReadStatement(db, key, typ string) string
 }
 
+// KeyScanEnder is implemented by key-value stores whose scans keep
+// something on the server: it is told of the ones abandoned halfway.
+type KeyScanEnder interface{ EndScan(cursor string) }
+
 // Message is a message of a log or of a live subscription.
 type Message struct {
 	ID      string // position in the log ("" for live messages)
@@ -126,7 +134,10 @@ type Message struct {
 	Payload any    // string or []byte; for logs of fields, a JSON object
 	Headers [][2]string
 	Reply   string // where the sender waits for an answer
-	Lost    int64  // live messages dropped before this one: they came too fast
+	// Lost are the messages missed before this one: they came too fast, or
+	// were removed from the log before they could be read. A message with
+	// nothing else only tells that.
+	Lost int64
 }
 
 // LogQuery selects messages of a log.
@@ -251,6 +262,7 @@ type KeyRevision struct {
 	Op       string // "put", "delete"…
 	Value    any    // nil for deletions
 	Size     int64
+	Cut      bool // Value is a note: the real one is too big to be listed
 }
 
 // KeyHistorian is implemented by key-value stores keeping old values.
@@ -390,6 +402,12 @@ type ArgItem struct{ Label, Detail, Kind, Insert string }
 // word at a byte offset of a statement: items replace stmt[start:caret].
 type ArgCompleter interface {
 	CompleteArg(ctx context.Context, schema, stmt string, caret int) (items []ArgItem, start int)
+}
+
+// ArgLanguage is implemented by languages of commands with arguments.
+type ArgLanguage interface {
+	Args(stmt string) ([]string, error)
+	Join(args []string) string
 }
 
 // NoSchemaObjects is implemented by catalogs whose schemas are opened as

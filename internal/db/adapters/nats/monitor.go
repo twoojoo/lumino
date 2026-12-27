@@ -82,6 +82,9 @@ func (c *conn) ask(ctx context.Context, subject string, req any) ([]reply, error
 	}
 	var out []reply
 	wait := 5 * time.Second
+	c.mx.Lock()
+	expected := c.answers[subject] // the servers that answered the last time
+	c.mx.Unlock()
 	for {
 		mctx, cancel := context.WithTimeout(ctx, wait)
 		m, err := sub.NextMsgWithContext(mctx)
@@ -95,6 +98,12 @@ func (c *conn) ask(ctx context.Context, subject string, req any) ([]reply, error
 				return nil, ctx.Err()
 			case errors.Is(err, context.DeadlineExceeded) && len(out) > 0:
 				sort.Slice(out, func(i, j int) bool { return out[i].Server.Name < out[j].Server.Name })
+				c.mx.Lock()
+				if c.answers == nil {
+					c.answers = map[string]int{}
+				}
+				c.answers[subject] = len(out)
+				c.mx.Unlock()
 				return out, nil
 			case errors.Is(err, natsgo.ErrNoResponders):
 				return nil, &db.Error{Msg: "the user of this connection can't see this", Hint: monitorHelp, Err: err}
@@ -113,7 +122,9 @@ func (c *conn) ask(ctx context.Context, subject string, req any) ([]reply, error
 			_ = json.Unmarshal(m.Data, &r.Server)
 		}
 		out = append(out, r)
-		wait = 300 * time.Millisecond
+		if wait = 300 * time.Millisecond; len(out) < expected { // a slow one
+			wait = 2 * time.Second
+		}
 	}
 }
 
@@ -403,9 +414,15 @@ func (*conn) OperationTitles() []string {
 // Operations lists the connections of the clients: the ones active in the
 // last seconds, or all of them.
 func (c *conn) Operations(ctx context.Context, all bool) ([]db.Operation, error) {
-	l, _, err := c.connections(ctx, false)
+	l, _, err := c.operations(ctx, all)
+	return l, err
+}
+
+// operations also tells how many connections there are.
+func (c *conn) operations(ctx context.Context, all bool) ([]db.Operation, int, error) {
+	l, total, err := c.connections(ctx, false)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var out []db.Operation
 	for _, ci := range l {
@@ -435,7 +452,7 @@ func (c *conn) Operations(ctx context.Context, all bool) ([]db.Operation, error)
 		out = append(out, db.Operation{ID: strconv.FormatUint(ci.CID, 10) + "@" + ci.server.Name, Op: lib, NS: ci.Account,
 			Client: net.JoinHostPort(ci.IP, strconv.Itoa(ci.Port)), Desc: desc, Seconds: idle, Command: act})
 	}
-	return out, nil
+	return out, total, nil
 }
 
 // KillStatement: only the system account can close a connection.
@@ -716,6 +733,10 @@ func (c *conn) replicasReport(ctx context.Context, r *db.Report) (*db.Report, er
 			return nil, err
 		}
 		for _, s := range l {
+			if s.silent {
+				r.Rows = append(r.Rows, db.Row{c.acc, s.Config.Name, "NOT ANSWERING", nil, nil, nil}[:len(r.Columns)])
+				continue
+			}
 			add(c.acc, s.Config.Name, s.Cluster, int64(s.State.Messages), int64(s.State.Bytes))
 		}
 		r.Note = "The streams of the account " + c.acc + "."

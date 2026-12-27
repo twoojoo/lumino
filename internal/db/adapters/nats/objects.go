@@ -133,7 +133,7 @@ func (c *conn) ListBlobs(ctx context.Context, name string, fn func([]db.Blob) er
 		return err
 	}
 	var page []db.Blob
-	var bad error
+	var bad, stop error
 	err = c.walk(ctx, s.si, 1, s.pre+"M.>", 0, func(m *stored) bool {
 		o, err := readMeta(m)
 		if err != nil {
@@ -144,17 +144,20 @@ func (c *conn) ListBlobs(ctx context.Context, name string, fn func([]db.Blob) er
 			page = append(page, o.blob())
 		}
 		if len(page) >= 500 {
-			if bad = fn(page); bad != nil {
+			if stop = fn(page); stop != nil {
 				return false
 			}
 			page = nil
 		}
 		return true
 	})
-	if err == nil && len(page) > 0 {
+	if err == nil && stop == nil && len(page) > 0 {
 		err = fn(page)
 	}
-	return errors.Join(err, bad)
+	if bad != nil {
+		bad = fmt.Errorf("some objects are not listed: %w", bad)
+	}
+	return errors.Join(err, stop, bad)
 }
 
 // follow finds the object behind a link.

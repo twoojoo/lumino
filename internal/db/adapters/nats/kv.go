@@ -165,7 +165,15 @@ func (*conn) PrefixPattern(prefix string) string {
 
 func (*conn) DisplayKey(key string) string { return key }
 
-func (*conn) ReadStatement(bucket, key, _ string) string { return command("kv", "get", bucket, key) }
+func (*conn) ReadStatement(bucket, key, _ string) string { return keyCommand("get", bucket, key) }
+
+// keyCommand is a command about a key: its name can start with a dash.
+func keyCommand(verb, bucket, key string) string {
+	if key != "" && key[0] == '-' {
+		return command("kv", verb, "--", bucket, key)
+	}
+	return command("kv", verb, bucket, key)
+}
 
 // keyFilter splits a pattern into the subjects the server filters and what
 // is left to check here.
@@ -210,13 +218,22 @@ func (c *conn) newScan(ctx context.Context, stream, filter string, headersOnly b
 	cfg := map[string]any{"name": name, "deliver_policy": "last_per_subject", "ack_policy": "none", "replay_policy": "instant",
 		"filter_subject": filter, "headers_only": headersOnly, "mem_storage": true, "num_replicas": 1, "inactive_threshold": scanIdle,
 		"max_deliver": 1}
-	err := c.js(ctx, "CONSUMER.CREATE."+stream+"."+name+"."+filter, map[string]any{"stream_name": stream, "action": "create", "config": cfg}, nil)
-	if err != nil {
-		return "", err
-	}
+	// known before it is made: if the answer doesn't come, it may exist
 	c.mx.Lock()
 	c.scans[name] = stream
 	c.mx.Unlock()
+	err := c.js(ctx, "CONSUMER.CREATE."+stream+"."+name+"."+filter, map[string]any{"stream_name": stream, "action": "create", "config": cfg}, nil)
+	if err != nil {
+		var refused *apiError
+		if errors.As(err, &refused) || isDenied(err) {
+			c.mx.Lock()
+			delete(c.scans, name)
+			c.mx.Unlock()
+		} else {
+			go c.endScan(name)
+		}
+		return "", err
+	}
 	return name, nil
 }
 
@@ -229,6 +246,14 @@ func (c *conn) endScan(name string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = c.js(ctx, "CONSUMER.DELETE."+stream+"."+name, nil, nil)
+	}
+}
+
+// EndScan forgets a scan that nobody goes on with.
+func (c *conn) EndScan(cursor string) {
+	if kind, rest, _ := strings.Cut(cursor, "|"); kind == "c" {
+		name, _, _ := strings.Cut(rest, "|")
+		c.endScan(name)
 	}
 }
 
@@ -280,6 +305,7 @@ func (c *conn) ScanKeys(ctx context.Context, schema string, q db.KeyQuery, curso
 	var page db.KeyPage
 	b, err := c.bucket(ctx, schema)
 	if err != nil {
+		c.EndScan(cursor)
 		return page, err
 	}
 	if n <= 0 {
@@ -435,7 +461,7 @@ func (c *conn) ReadKey(ctx context.Context, schema, key, _, _ string, _ int) (*d
 	if _, ok := v.([]byte); ok {
 		col = db.Column{Name: "value", DBType: "BYTES", Kind: db.KindBytes}
 	}
-	kc := &db.KeyContent{Info: db.KeyInfo{Key: key, Type: kvType, TTL: b.ttl(m.Time, m.Header), Size: int64(len(m.Data))},
+	kc := &db.KeyContent{Info: db.KeyInfo{Key: key, Type: kvType, TTL: b.ttl(m.Time, m.Header), Size: int64(len(m.Data)), Rev: strconv.FormatUint(m.Seq, 10)},
 		Columns: []db.Column{col}, Rows: []db.Row{{v}}, Total: int64(len(m.Data)),
 		Details: [][2]string{{"Revision", strconv.FormatUint(m.Seq, 10)}, {"Written", m.Time.Local().Format("2006-01-02 15:04:05")}}}
 	if h := b.si.Config.MaxPerSubject; h > 1 {
@@ -463,6 +489,7 @@ func (c *conn) KeyHistory(ctx context.Context, schema, key string) ([]db.KeyRevi
 			for i := range out {
 				if v := out[i].Value; v != nil {
 					size -= int(out[i].Size)
+					out[i].Cut = true
 					out[i].Value = "(" + db.HumanBytes(out[i].Size) + " not loaded)"
 					break
 				}
@@ -516,7 +543,7 @@ func putStatement(verb, bucket, key string, v any, ttl *time.Duration, more ...s
 	if ttl != nil && *ttl > 0 {
 		args = append(args, "--ttl", ttlHeader(*ttl))
 	}
-	if strings.HasPrefix(s, "-") {
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(key, "-") {
 		args = append(args, "--")
 	}
 	return command(append(append(args, bucket, key, s), more...)...)
@@ -551,7 +578,7 @@ func (c *conn) KeyStatements(e db.KeyEdit) ([]string, error) {
 	}
 	switch {
 	case e.Delete:
-		return []string{command("kv", "del", e.DB, e.Key)}, nil
+		return []string{keyCommand("del", e.DB, e.Key)}, nil
 	case e.Create:
 		return []string{putStatement("create", e.DB, e.Key, e.Ops[0].New[0], e.TTL)}, nil
 	}
@@ -562,7 +589,7 @@ func (c *conn) KeyStatements(e db.KeyEdit) ([]string, error) {
 	}
 	if e.Rename != "" {
 		return []string{"# both or none (atomic batch), only if nobody changed the keys\n" + putStatement("create", e.DB, e.Rename, v, e.TTL),
-			command("kv", "del", e.DB, e.Key)}, nil
+			keyCommand("del", e.DB, e.Key)}, nil
 	}
 	if len(e.Ops) == 0 && e.TTL == nil {
 		return nil, errors.New("nothing changes")
@@ -607,6 +634,23 @@ func (c *conn) expires(ctx context.Context, b *bucket, key string, ttl time.Dura
 		}
 	}
 	return nil
+}
+
+// uncovers refuses to write a revision with the headers h if it would go
+// away before an older one of its key.
+func (c *conn) uncovers(ctx context.Context, b *bucket, key string, h natsgo.Header) error {
+	age := b.si.Config.MaxAge
+	d, ok := parseTTL(h.Get(hdrTTL))
+	switch {
+	case ok && age > 0:
+		d = min(d, age)
+	case ok:
+	case age > 0 && b.si.Config.AllowTTL && !strings.EqualFold(h.Get(hdrTTL), "never"):
+		d = age // older revisions may have a longer life of their own
+	default:
+		return nil
+	}
+	return c.expires(ctx, b, key, d)
 }
 
 const errWrongSequenceConst = 10164 // the same as errWrongSequence, on replicated streams
@@ -664,10 +708,10 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 		}
 		h := natsgo.Header{}
 		if e.TTL != nil && *e.TTL > 0 {
-			if err := c.expires(ctx, b, e.Key, *e.TTL); err != nil {
-				return err
-			}
 			h.Set(hdrTTL, ttlHeader(*e.TTL))
+		}
+		if err := c.uncovers(ctx, b, e.Key, h); err != nil {
+			return err
 		}
 		_, err := c.write(ctx, b, e.Key, []byte(str(e.Ops[0].New[0])), h, rev)
 		return err
@@ -675,8 +719,15 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 	if !live {
 		return db.ErrKeyNotFound
 	}
+	if e.Rev != "" && e.Rev != strconv.FormatUint(rev, 10) {
+		return db.ErrKeyConflict
+	}
 	if e.Delete {
-		_, err := c.write(ctx, b, e.Key, nil, natsgo.Header{hdrOp: {"DEL"}}, rev)
+		h := natsgo.Header{hdrOp: {"DEL"}}
+		if err := c.uncovers(ctx, b, e.Key, h); err != nil {
+			return err
+		}
+		_, err := c.write(ctx, b, e.Key, nil, h, rev)
 		return err
 	}
 	data := m.Data
@@ -701,10 +752,8 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 	if e.Rename != "" {
 		target = e.Rename
 	}
-	if d, ok := parseTTL(h.Get(hdrTTL)); ok {
-		if err := c.expires(ctx, b, target, d); err != nil {
-			return err
-		}
+	if err := c.uncovers(ctx, b, target, h); err != nil {
+		return err
 	}
 	if e.Rename == "" {
 		_, err := c.write(ctx, b, e.Key, data, h, rev)
@@ -797,7 +846,15 @@ func (c *conn) mark(ctx context.Context, schema string, keys []string, h func() 
 				if stop || i >= len(keys) || ctx.Err() != nil {
 					return
 				}
-				if _, err := c.store(ctx, &natsgo.Msg{Subject: b.put + keys[i], Header: h()}); err != nil {
+				hs := h()
+				err := error(nil)
+				if hs.Get(hdrRollup) == "" { // a purge leaves nothing to uncover
+					err = c.uncovers(ctx, b, keys[i], hs)
+				}
+				if err == nil {
+					_, err = c.store(ctx, &natsgo.Msg{Subject: b.put + keys[i], Header: hs})
+				}
+				if err != nil {
 					mx.Lock()
 					first = errors.Join(first, err)
 					mx.Unlock()

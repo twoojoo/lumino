@@ -27,6 +27,10 @@ var textRules = []struct {
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----[A-Za-z0-9+/=\s]*`), "-----BEGIN PRIVATE KEY-----" + redacted},
 	// PASSWORD 'x' / IDENTIFIED BY 'x' in DDL
 	{regexp.MustCompile(`(?i)\b(password|identified\s+by)(\s+)'(?:[^']|'')*'`), "${1}${2}'" + redacted + "'"},
+	// quoted values of sensitive names, spaces included
+	{regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:password|passwd|passphrase|pwd|secret|token|credential|nkey|api[_-]?key|access[_-]?key)[a-z0-9_.-]*["']?\s*[:=]\s*)("(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+')`), `${1}"` + redacted + `"`},
+	// "password: several words" in plain text, up to the end of the line
+	{regexp.MustCompile(`(?im)\b((?:password|passwd|passphrase|pwd|nkey)[ \t]*:[ \t]+)([^\s"',;&}<][^"',;&}\n]{2,})`), "${1}" + redacted},
 	// Authorization headers
 	{regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*["']?(bearer|basic|token)\s+)[^\s"',]+`), "${1}" + redacted},
 	// key=value / key: value with sensitive keys
@@ -48,6 +52,25 @@ func RedactText(s string) string {
 		s = r.rx.ReplaceAllString(s, r.repl)
 	}
 	return s
+}
+
+// redactStatement is a statement for the model: the arguments of a command
+// language can be JSON documents.
+func redactStatement(lang db.Language, s string) string {
+	if l, ok := lang.(db.ArgLanguage); ok {
+		if args, err := l.Args(s); err == nil {
+			changed := false
+			for i, a := range args {
+				if r, ok := redactJSON(a); ok {
+					args[i], changed = r, true
+				}
+			}
+			if changed {
+				s = l.Join(args)
+			}
+		}
+	}
+	return RedactText(s)
 }
 
 // redactCell is a value of a result for the model: credentials inside JSON

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -272,6 +273,7 @@ type streamInfo struct {
 		Consumers int64             `json:"consumer_count"`
 		BySubject map[string]uint64 `json:"subjects"`
 	} `json:"state"`
+	silent  bool           // only the name is known: its servers don't answer
 	Cluster *clusterInfo   `json:"cluster"`
 	Mirror  *streamSource  `json:"mirror"`
 	Sources []streamSource `json:"sources"`
@@ -304,6 +306,10 @@ func pages(limit int, page func(offset int) (n, total int, err error)) error {
 	return nil
 }
 
+// notAnswering stands for the state of what the servers of a cluster only
+// told the name of.
+const notAnswering = "unavailable: its servers don't answer"
+
 // streams lists the streams of the account by name.
 func (c *conn) streams(ctx context.Context) ([]*streamInfo, error) {
 	var out []*streamInfo
@@ -312,6 +318,7 @@ func (c *conn) streams(ctx context.Context) ([]*streamInfo, error) {
 		var r struct {
 			Total   int           `json:"total"`
 			Streams []*streamInfo `json:"streams"`
+			Missing []string      `json:"missing"`
 		}
 		if err := c.js(ctx, "STREAM.LIST", map[string]int{"offset": off}, &r); err != nil {
 			return 0, 0, err
@@ -325,7 +332,19 @@ func (c *conn) streams(ctx context.Context) ([]*streamInfo, error) {
 				out = append(out, si)
 			}
 		}
-		return len(r.Streams), r.Total, nil
+		n := len(r.Streams)
+		for _, name := range r.Missing { // some are in the list too
+			if !slices.ContainsFunc(r.Streams, func(si *streamInfo) bool { return si.Config.Name == name }) {
+				n++
+			}
+			if !seen[name] {
+				seen[name] = true
+				si := &streamInfo{silent: true}
+				si.Config.Name = name
+				out = append(out, si)
+			}
+		}
+		return n, r.Total, nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Config.Name < out[j].Config.Name })
 	return out, err
@@ -343,6 +362,7 @@ type consumerConfig struct {
 	Filter         string            `json:"filter_subject"`
 	Filters        []string          `json:"filter_subjects"`
 	DeliverSubject string            `json:"deliver_subject"`
+	DeliverGroup   string            `json:"deliver_group"`
 	PauseUntil     *time.Time        `json:"pause_until"`
 	Inactive       time.Duration     `json:"inactive_threshold"`
 	Metadata       map[string]string `json:"metadata"`
@@ -355,6 +375,7 @@ type position struct {
 }
 
 type consumerInfo struct {
+	silent      bool            // only the name is known: its servers don't answer
 	Stream      string          `json:"stream_name"`
 	Name        string          `json:"name"`
 	Created     time.Time       `json:"created"`
@@ -402,6 +423,7 @@ func (c *conn) consumers(ctx context.Context, stream string) ([]*consumerInfo, e
 		var r struct {
 			Total     int             `json:"total"`
 			Consumers []*consumerInfo `json:"consumers"`
+			Missing   []string        `json:"missing"`
 		}
 		if err := c.js(ctx, "CONSUMER.LIST."+stream, map[string]int{"offset": off}, &r); err != nil {
 			return 0, 0, err
@@ -415,7 +437,17 @@ func (c *conn) consumers(ctx context.Context, stream string) ([]*consumerInfo, e
 				out = append(out, ci)
 			}
 		}
-		return len(r.Consumers), r.Total, nil
+		n := len(r.Consumers)
+		for _, name := range r.Missing {
+			if !slices.ContainsFunc(r.Consumers, func(ci *consumerInfo) bool { return ci.Name == name }) {
+				n++
+			}
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, &consumerInfo{Name: name, silent: true})
+			}
+		}
+		return n, r.Total, nil
 	})
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, err
@@ -756,7 +788,7 @@ func checkMonitor(s string) error {
 	}
 	u, err := url.Parse(s)
 	if err != nil || u.Scheme != "http" && u.Scheme != "https" || u.Host == "" {
-		return fmt.Errorf("monitoring URL %q: write http://host:8222", s)
+		return errors.New("the monitoring URL must be like http://host:8222") // not shown: it may hold a password
 	}
 	if u.User != nil {
 		return errors.New("the monitoring URL can't hold a password: it is not stored in the keyring")

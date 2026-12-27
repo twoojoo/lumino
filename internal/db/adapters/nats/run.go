@@ -331,7 +331,10 @@ func objectList(ctx context.Context, c *conn, a *call) (*result, error) {
 		}
 		return nil
 	})
-	return r, err
+	if err != nil {
+		return r.partial(err)
+	}
+	return r, nil
 }
 
 func objectInfo(ctx context.Context, c *conn, a *call) (*result, error) {
@@ -409,7 +412,8 @@ func subscribe(ctx context.Context, c *conn, a *call) (*result, error) {
 	defer cancel()
 	r := liveResult()
 	size := 0
-	err = c.Subscribe(ctx, "", a.args, nil, func(m db.Message) {
+	note := ""
+	err = c.subscribe(ctx, a.args, nil, func(m db.Message) {
 		if len(r.rows) < n && size < maxRead {
 			r.rows = append(r.rows, liveRow(m))
 			size += len(str(m.Payload))
@@ -417,7 +421,7 @@ func subscribe(ctx context.Context, c *conn, a *call) (*result, error) {
 		if len(r.rows) >= n || size >= maxRead {
 			cancel()
 		}
-	})
+	}, func(s string) { note = s })
 	if err := outer.Err(); err != nil {
 		return nil, err
 	}
@@ -427,17 +431,23 @@ func subscribe(ctx context.Context, c *conn, a *call) (*result, error) {
 	if len(r.rows) == 0 {
 		r.msgs = []string{"No message in " + wait.String() + "."}
 	}
+	if note != "" {
+		r.msgs = append(r.msgs, note)
+	}
 	return r, err
 }
 
 func connectionRows(ctx context.Context, c *conn) (*result, error) {
-	l, err := c.Operations(ctx, true)
+	l, total, err := c.operations(ctx, true)
 	if err != nil {
 		return nil, err
 	}
 	r := &result{affected: -1, cols: []db.Column{textCol("connection"), textCol("client"), textCol("account"), textCol("address"), textCol("name"), intCol("idle s"), textCol("activity")}}
 	for _, o := range l {
 		r.rows = append(r.rows, db.Row{o.ID, o.Op, o.NS, o.Client, o.Desc, o.Seconds, o.Command})
+	}
+	if total > len(l) {
+		r.msgs = append(r.msgs, fmt.Sprintf("Only %d of %d connections: the most recently active ones.", len(l), total))
 	}
 	return r, nil
 }

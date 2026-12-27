@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,6 +126,8 @@ func RunBroker(t *testing.T, tg BrokerTarget) {
 	t.Run("keys", func(t *testing.T) { brokerKeys(t, ctx, conn, run, fails, fresh) })
 	t.Run("objects", func(t *testing.T) { brokerObjects(t, ctx, conn, run, fresh) })
 	t.Run("live", func(t *testing.T) { brokerLive(t, ctx, conn, run, fails) })
+	t.Run("no side effects", func(t *testing.T) { brokerQuiet(t, ctx, conn, run, fails, fresh) })
+	t.Run("versions", func(t *testing.T) { brokerVersions(t, ctx, conn, run, fresh) })
 	t.Run("config", func(t *testing.T) { brokerConfig(t, ctx, conn, tg, run, fresh) })
 	t.Run("monitor", func(t *testing.T) { brokerMonitor(t, ctx, conn, tg) })
 	t.Run("read-only", func(t *testing.T) {
@@ -968,4 +971,160 @@ func brokerMonitor(t *testing.T, ctx context.Context, conn db.Conn, tg BrokerTar
 		Cmd(t, KeySession(t, sys, ""), kill.KillStatement(last.ID))
 		Eventually(t, "the client is back", func() bool { _, _, err := Query(ctx, s, "rtt"); return err == nil })
 	})
+}
+
+// brokerQuiet: looking at things leaves them as they were, and what can't
+// be shown is told.
+func brokerQuiet(t *testing.T, ctx context.Context, conn db.Conn, run runner, fails failer, fresh creator) {
+	live, _ := db.As[db.LiveMessages](conn)
+	log, _ := db.As[db.MessageLog](conn)
+	kb, _ := db.As[db.KeyBrowser](conn)
+	info := func(t *testing.T, cmd, name string) string {
+		t.Helper()
+		for _, r := range run(t, cmd) {
+			if strings.Contains(strings.ToLower(str2(r[0])), name) {
+				return str2(r[1])
+			}
+		}
+		return ""
+	}
+	t.Run("push consumers", func(t *testing.T) {
+		fresh(t, "stream", "t-push", "--subjects t.push.in --retention interest")
+		run(t, `consumer add t-push app --config '{"deliver_subject": "t.push.out", "ack_policy": "none"}'`+"\npub t.push.in 1 --jetstream\npub t.push.in 2 --jetstream")
+		fails(t, "sub t.push.out --timeout 500ms", "take the messages of its application")
+		if err := live.Subscribe(ctx, "", []string{"t.other", "t.push.out"}, nil, nil); err == nil || !strings.Contains(err.Error(), "app") {
+			t.Fatal(err)
+		}
+		run(t, "sub 't.push.*' --timeout 500ms\nsub t.push.in --timeout 200ms") // wildcards don't count for the server
+		if n := info(t, "stream info t-push", "messages"); !strings.HasPrefix(n, "2") {
+			t.Fatalf("messages left: %q", n)
+		}
+	})
+	t.Run("abandoned scans", func(t *testing.T) {
+		fresh(t, "kv", "t-aband", "")
+		var b strings.Builder
+		for i := range 300 {
+			fmt.Fprintf(&b, "kv put t-aband k%d x\n", i)
+		}
+		run(t, b.String())
+		cs := func() int {
+			l, err := log.LogConsumers(ctx, "", "KV_t-aband")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(l)
+		}
+		for _, cancelled := range []bool{true, false} {
+			p, err := kb.ScanKeys(ctx, "t-aband", db.KeyQuery{}, "", 100)
+			if err != nil || p.Cursor == "" || cs() != 1 {
+				t.Fatal(p.Cursor, err, cs())
+			}
+			if cancelled {
+				cctx, cancel := context.WithCancel(ctx)
+				cancel()
+				if _, err := kb.ScanKeys(cctx, "t-aband", db.KeyQuery{}, p.Cursor, 100); err == nil {
+					t.Fatal("no error")
+				}
+			} else {
+				e, _ := db.As[db.KeyScanEnder](conn)
+				e.EndScan(p.Cursor)
+			}
+			Eventually(t, "the consumer goes away", func() bool { return cs() == 0 })
+		}
+	})
+	t.Run("internal subjects next to >", func(t *testing.T) {
+		fresh(t, "kv", "t-int", "")
+		sctx, stop := context.WithCancel(ctx)
+		defer stop()
+		ready, got := make(chan struct{}), make(chan db.Message, 100)
+		go func() {
+			_ = live.Subscribe(sctx, "", []string{">", "$KV.t-int.>"}, func() { close(ready) }, func(m db.Message) { got <- m })
+		}()
+		<-ready
+		run(t, "kv put t-int a 1\npub t.int.end x")
+		for _, want := range []string{"$KV.t-int.a", "t.int.end"} {
+			m := waitFor(t, got)
+			for strings.HasPrefix(m.Subject, "t.") && !strings.HasPrefix(m.Subject, "t.int") { // other tests
+				m = waitFor(t, got)
+			}
+			if !strings.HasSuffix(m.Subject, want) { // with the prefix of the domain
+				t.Fatalf("%s, want %s", m.Subject, want)
+			}
+		}
+	})
+	t.Run("messages gone before they are followed", func(t *testing.T) {
+		fresh(t, "stream", "t-gone", "--subjects t.gone --retention workqueue")
+		fctx, stop := context.WithCancel(ctx)
+		defer stop()
+		ready := make(chan struct{})
+		var n, lost atomic.Int64
+		go func() {
+			_ = log.FollowLog(fctx, "", "t-gone", func() { close(ready) }, func(m db.Message) {
+				if lost.Add(m.Lost); m.ID != "" {
+					n.Add(1)
+				}
+			})
+		}()
+		<-ready
+		run(t, "pub t.gone 1 --jetstream\nstream rmm t-gone 1\npub t.gone 2 --jetstream")
+		Eventually(t, "both are accounted for", func() bool { return n.Load()+lost.Load() == 2 && n.Load() >= 1 })
+	})
+	t.Run("damaged object", func(t *testing.T) {
+		bs, _ := db.As[db.BlobStore](conn)
+		fresh(t, "object", "t-bad", "")
+		if err := bs.WriteBlob(ctx, "t-bad", db.Blob{Name: "good"}, strings.NewReader("x"), false, nil); err != nil {
+			t.Fatal(err)
+		}
+		run(t, "pub '$O.t-bad.M.YmFk' 'not json' --jetstream")
+		var names []string
+		err := bs.ListBlobs(ctx, "t-bad", func(l []db.Blob) error {
+			for _, b := range l {
+				names = append(names, b.Name)
+			}
+			return nil
+		})
+		if err == nil || len(names) != 1 || len(run(t, "object ls t-bad")) != 1 {
+			t.Fatal(names, err)
+		}
+	})
+}
+
+// brokerVersions: edits are for the revision the user saw.
+func brokerVersions(t *testing.T, ctx context.Context, conn db.Conn, run runner, fresh creator) {
+	kb, _ := db.As[db.KeyBrowser](conn)
+	fresh(t, "kv", "t-ver", `--config '{"allow_atomic": true, "limit_marker_ttl": "1s"}'`)
+	run(t, "kv put t-ver k v1")
+	kc, err := kb.ReadKey(ctx, "t-ver", "k", "", "", 1)
+	if err != nil || kc.Info.Rev == "" {
+		t.Fatal(kc, err)
+	}
+	run(t, "kv put t-ver k v2")
+	hour := time.Hour
+	for _, e := range []db.KeyEdit{{Delete: true}, {Rename: "z"}, {TTL: &hour}, {Ops: []db.KeyOp{{Old: db.Row{"v2"}, New: db.Row{"v3"}}}}} {
+		e.DB, e.Key, e.Rev = "t-ver", "k", kc.Info.Rev
+		if err := kb.ApplyKeyEdit(ctx, e); !errors.Is(err, db.ErrKeyConflict) {
+			t.Errorf("%+v: %v", e, err)
+		}
+	}
+	if kc, err = kb.ReadKey(ctx, "t-ver", "k", "", "", 1); err != nil || kc.Rows[0][0] != "v2" {
+		t.Fatal(kc, err)
+	}
+	if err := kb.ApplyKeyEdit(ctx, db.KeyEdit{DB: "t-ver", Key: "k", Rev: kc.Info.Rev, Delete: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	// the expiration of the bucket, over a revision that never expires
+	fresh(t, "kv", "t-never", `--history 5 --ttl 1h --marker-ttl 1s`)
+	run(t, "pub '$KV.t-never.k' old -H Nats-TTL:never --jetstream")
+	never := time.Duration(db.NoTTL)
+	for _, e := range []db.KeyEdit{{Ops: []db.KeyOp{{New: db.Row{"new"}}}, TTL: &never}, {Delete: true}} {
+		e.DB, e.Key = "t-never", "k"
+		if err := kb.ApplyKeyEdit(ctx, e); err == nil || !strings.Contains(err.Error(), "previous value again") {
+			t.Errorf("%+v: %v", e, err)
+		}
+	}
+	if _, err := kb.DeleteKeys(ctx, "t-never", []string{"k"}, nil); err == nil {
+		t.Error("deleted for an hour only")
+	}
+	run(t, "kv put t-never other 1\nkv put t-never other 2\nkv purge t-never k\nkv put t-never k v")
 }

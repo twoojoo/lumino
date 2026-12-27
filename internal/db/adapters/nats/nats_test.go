@@ -32,7 +32,17 @@ func TestClassify(t *testing.T) {
 		"kv purge B k":                            db.StmtDestructive,
 		"kv add B":                                db.StmtDDL,
 		"stream add S --subjects a":               db.StmtDDL,
-		"stream edit S --max-age 1h":              db.StmtDDL,
+		"stream edit S --max-age 1h":              db.StmtDestructive, // old messages go away
+		"stream edit S --config '{}'":             db.StmtDestructive,
+		"stream edit S --description x":           db.StmtDDL,
+		"kv edit B --history 1":                   db.StmtDestructive,
+		"req $JS.API.STREAM.DELETE.S ''":          db.StmtDestructive,
+		"pub $JS.hub.API.STREAM.PURGE.S ''":       db.StmtDestructive,
+		"pub acc.STREAM.MSG.DELETE.S '{}'":        db.StmtDestructive,
+		"req $SYS.REQ.SERVER.ABC.KICK '{}'":       db.StmtDestructive,
+		"req $JS.API.STREAM.INFO.S ''":            db.StmtWrite,
+		"pub a.x '' -H Nats-Rollup:all":           db.StmtDestructive,
+		"pub a.x '' -H 'nats-rollup : sub'":       db.StmtDestructive,
 		"consumer pause S C 1h":                   db.StmtDDL,
 		"stream rm S":                             db.StmtDestructive,
 		"STREAM RM S":                             db.StmtDestructive,
@@ -123,6 +133,17 @@ func TestParseURL(t *testing.T) {
 	}
 	if _, ok, _ := d.ParseURL("redis://h"); ok {
 		t.Error("redis URL accepted")
+	}
+	for _, u := range []string{"nats://h?monitorURL=http://admin:s3cret@h:8222", "nats://h?monitorURL=admin:s3cret@h:8222", "nats://h?monitorURL=http://admin:s3cret@h:82x"} {
+		if _, ok, err := d.ParseURL(u); !ok || err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s: %v", u, err)
+		}
+	}
+	if st, _ := (&conn{}).KeyStatements(db.KeyEdit{DB: "b", Key: "-k", Delete: true}); len(st) != 1 || Language().Classify(st[0]) != db.StmtWrite || st[0] != "kv del -- b -k" {
+		t.Error(st)
+	}
+	if s := (&conn{}).ReadStatement("b", "-k", ""); Language().Classify(s) != db.StmtRead {
+		t.Error(s)
 	}
 	if _, ok, err := d.ParseURL("nats://a,ws://b"); !ok || err == nil {
 		t.Error("websocket accepted")

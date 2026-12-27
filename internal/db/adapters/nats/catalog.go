@@ -50,6 +50,9 @@ func (t *catalog) Objects(ctx context.Context, _ db.ObjectRef, types ...db.Objec
 			o.Ref = db.ObjectRef{Name: strings.TrimPrefix(s.Config.Name, objStream), Type: db.ObjBlobStore}
 			o.Extra = db.HumanBytes(int64(s.State.Bytes))
 		}
+		if s.silent {
+			o.Extra = "unavailable"
+		}
 		if want(o.Ref.Type) {
 			out = append(out, o)
 		}

@@ -20,6 +20,7 @@ var (
 	_ db.Language     = (*language)(nil)
 	_ db.ArgCompleter = (*language)(nil)
 	_ db.CostlyReads  = (*language)(nil)
+	_ db.ArgLanguage  = (*language)(nil)
 )
 
 // Language returns the console language (it needs no connection).
@@ -64,6 +65,9 @@ func (*language) Keywords() map[string]bool {
 func (*language) Functions() []string { return nil }
 func (*language) Types() []string     { return nil }
 func (*language) LineComment() string { return "#" }
+
+func (*language) Args(stmt string) ([]string, error) { return argValues(stmt) }
+func (*language) Join(args []string) string          { return command(args...) }
 
 func (*language) Split(script string) []sqlx.Statement { return cmdlang.Split(script) }
 func (*language) Terminate(stmt string) string         { return strings.TrimSpace(stmt) }
