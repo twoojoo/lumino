@@ -1,4 +1,6 @@
-<p align="center"><img src="packaging/icons/lumino-128.png" width="96" alt="Lumino DB logo"></p>
+<div align="center">
+
+<img src="packaging/icons/lumino-128.png" width="96" alt="Lumino DB logo">
 
 # Lumino DB
 
@@ -11,6 +13,8 @@ binary for Linux, Windows and macOS.
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
 **[Website](https://twoojoo.github.io/lumino/)** · **[Download](https://twoojoo.github.io/lumino/download/)** · **[Databases](#databases)** · **[Features](#features)**
+
+</div>
 
 ![Lumino: a query written with completion, a scroll through a table of a million rows, and a cell edit with its SQL review](docs/img/demo.gif)
 
