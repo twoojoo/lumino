@@ -115,14 +115,25 @@ func (c *conn) Operations(ctx context.Context, all bool) ([]db.Operation, error)
 			if blocked {
 				desc = strings.TrimSpace(desc + " (blocked)")
 			}
-			out = append(out, db.Operation{ID: m["id"], Op: strings.ReplaceAll(m["cmd"], "|", " "), NS: "db" + m["db"], Client: m["addr"], Desc: desc,
+			id := m["id"]
+			if c.mode == "cluster" {
+				id = m["addr"]
+			}
+			out = append(out, db.Operation{ID: id, Op: strings.ReplaceAll(m["cmd"], "|", " "), NS: "db" + m["db"], Client: m["addr"], Desc: desc,
 				Seconds: idle, Command: fmt.Sprintf("connected %s, flags %s, subscriptions %s+%s", db.FormatTTL(time.Duration(num(m["age"]))*time.Second), m["flags"], m["sub"], m["psub"])})
 		}
 	}
 	return out, nil
 }
 
-func (*conn) KillStatement(id string) string { return command("CLIENT", "KILL", "ID", id) }
+// KillStatement: the ids of clients are of one node, so the clients of a
+// cluster are named by their address.
+func (*conn) KillStatement(id string) string {
+	if strings.Contains(id, ":") {
+		return command("CLIENT", "KILL", "ADDR", id)
+	}
+	return command("CLIENT", "KILL", "ID", id)
+}
 
 func (c *conn) ReportNames() []string {
 	out := []string{"Slow commands", "Commands", "Configuration", "Latency"}

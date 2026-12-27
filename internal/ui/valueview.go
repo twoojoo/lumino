@@ -44,7 +44,7 @@ type valuePanel struct {
 	truncated                            bool    // shown text is cut (never editable)
 	model                                uintptr // identity of the grid model the cell belongs to
 	cache                                renderCache
-	modeBtn                              [3]widget.Clickable
+	modeBtn                              [4]widget.Clickable
 	copyBtn, nullBtn, applyBtn, closeBtn widget.Clickable
 	indentBtn, compactBtn                widget.Clickable
 	// width of the drawer (px, 0 = default), resized from its inner edge
@@ -55,6 +55,12 @@ type valuePanel struct {
 	grabW    int
 	// flushFn applies the pending edit (set while the panel is laid out)
 	flushFn func() bool
+	// embedded: the panel is the whole view of a single value (no close button)
+	embedded bool
+	// noNull tells the columns that can't be NULL (nil = none)
+	noNull func(db.Column) bool
+	// decoded: what a compressed or packed value holds
+	decoded decodeCache
 }
 
 // pendingEdit reports whether the panel holds an edit not applied yet.
@@ -179,6 +185,11 @@ func renderValueCapped(val any, col db.Column, mode int) (string, bool) {
 			}
 		}
 		return capText(s)
+	case 3:
+		if _, s, ok := decodeValue(val); ok {
+			return capText(s)
+		}
+		return "", true
 	case 2:
 		var b []byte
 		switch x := val.(type) {
@@ -423,10 +434,19 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 		}
 	}
 	// JSON columns open in JSON mode unless the user chose a mode there
+	dec := ""
+	if has {
+		dec = v.decoded.kind(val)
+	}
+	if v.mode == 3 && dec == "" {
+		v.mode, v.r = 0, -1
+	}
 	if has && c != v.c && c != v.manualCol && v.mode != 2 {
 		want := 0
 		if col.Kind == db.KindJSON {
 			want = 1
+		} else if dec != "" {
+			want = 3
 		}
 		if want != v.mode {
 			v.mode, v.r = want, -1
@@ -523,7 +543,12 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 						)
 					}),
 					layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.copyBtn, icCopyText, 15) }),
-					layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.closeBtn, icClose, 15) }),
+					layout.Rigid(func(gtx C) D {
+						if v.embedded {
+							return D{}
+						}
+						return iconOnly(gtx, &v.closeBtn, icClose, 15)
+					}),
 				)
 			})
 		}),
@@ -531,7 +556,11 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 			return layout.Inset{Left: 8, Right: 8, Bottom: 6}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 					layout.Rigid(func(gtx C) D {
-						return segmented(gtx, th, v.modeBtn[:], []string{"Text", "JSON", "Hex"}, v.mode)
+						modes := []string{"Text", "JSON", "Hex"}
+						if dec != "" {
+							modes = append(modes, dec)
+						}
+						return segmented(gtx, th, v.modeBtn[:len(modes)], modes, v.mode)
 					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }),
 					layout.Rigid(func(gtx C) D {
@@ -581,7 +610,12 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 			}
 			return layout.Inset{Left: 8, Right: 8, Bottom: 8}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &v.nullBtn, nil, "Set NULL", pal.Text, pal.Hover) }),
+					layout.Rigid(func(gtx C) D {
+						if v.noNull != nil && v.noNull(col) {
+							return D{}
+						}
+						return pillButton(gtx, th, &v.nullBtn, nil, "Set NULL", pal.Text, pal.Hover)
+					}),
 					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }),
 					layout.Rigid(func(gtx C) D {
 						col := pal.Border

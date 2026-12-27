@@ -71,6 +71,9 @@ type ConsoleTab struct {
 	modeBtns                                                      [2]widget.Clickable
 	resTabs                                                       []widget.Clickable
 	resStrip                                                      hstrip
+	argKey, argAsked, argWord                                     string // completeArgs
+	argItems                                                      []compItem
+	argCancel                                                     context.CancelFunc
 	resMode                                                       int // viewTable | viewTree | viewJSON (document results)
 	resModeBtns                                                   [3]widget.Clickable
 	docs                                                          *docView
@@ -1373,7 +1376,10 @@ func (t *ConsoleTab) pickedSQL() string {
 	for _, s := range st {
 		parts = append(parts, s.Text)
 	}
-	return strings.Join(parts, ";\n")
+	for i := range parts[:max(0, len(parts)-1)] {
+		parts[i] = t.ed.lang.Terminate(parts[i])
+	}
+	return strings.Join(parts, "\n")
 }
 
 // gridMenu is the right-click menu of the result grid.
@@ -1413,11 +1419,14 @@ func (t *ConsoleTab) complete(e *CodeEditor) *compRequest {
 		l := e.buf.lines[e.caret.line]
 		text, rel = l, e.caret.col
 	}
-	ctx := e.lang.CompletionContext(text, rel)
 	schema := t.schema
 	if schema == "" {
 		schema = cs.defaultSchema("")
 	}
+	if ac, ok := e.lang.(db.ArgCompleter); ok {
+		return t.completeArgs(ac, schema, text, rel)
+	}
+	ctx := e.lang.CompletionContext(text, rel)
 	k := metaKey{schema: schema}
 	cs.loadCompletion(k)
 	comp := cs.completion[k]
@@ -1507,6 +1516,52 @@ func (t *ConsoleTab) complete(e *CodeEditor) *compRequest {
 		items = append(items, compItem{label: name, kind: "table", detail: schema})
 	}
 	return t.keywordItems(items)
+}
+
+// completeArgs asks the language for the candidates in the background (it
+// may read names from the server): the popup opens when they arrive, and
+// shows the previous ones of the same word meanwhile.
+func (t *ConsoleTab) completeArgs(ac db.ArgCompleter, schema, stmt string, caret int) *compRequest {
+	word := caret - len(argWord(stmt[:caret]))
+	key := schema + "\x00" + stmt[:caret]
+	if key != t.argKey && key != t.argAsked {
+		t.argAsked = key
+		if t.argCancel != nil {
+			t.argCancel()
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		t.argCancel = cancel
+		go func() {
+			defer cancel()
+			select { // typing goes on
+			case <-ctx.Done():
+				return
+			case <-time.After(40 * time.Millisecond):
+			}
+			got, start := ac.CompleteArg(ctx, schema, stmt, caret)
+			if start != word {
+				got = nil // inside quotes
+			}
+			items := make([]compItem, len(got))
+			for i, g := range got {
+				items[i] = compItem{label: g.Label, kind: g.Kind, detail: g.Detail, insert: g.Insert}
+				if items[i].insert == "" {
+					items[i].insert = g.Label
+				}
+			}
+			t.a.post(func() {
+				if t.argAsked != key {
+					return
+				}
+				t.argKey, t.argAsked, t.argWord, t.argItems = key, "", schema+"\x00"+stmt[:word], items
+				t.ed.completionReady()
+			})
+		}()
+	}
+	if key == t.argKey || t.argWord == schema+"\x00"+stmt[:word] {
+		return &compRequest{items: t.argItems}
+	}
+	return nil
 }
 
 func (t *ConsoleTab) keywordItems(items []compItem) *compRequest {

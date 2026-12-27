@@ -324,7 +324,7 @@ func (s *session) clusterWide(ctx context.Context, name string, args []string, m
 	kind := s.c.lang.classify(args)
 	switch name {
 	case "dbsize", "keys", "flushall", "flushdb", "script|flush", "script|load", "function|load", "function|flush", "function|delete",
-		"config|set", "config|resetstat", "slowlog|reset", "latency|reset", "pubsub|channels":
+		"config|set", "config|resetstat", "client|kill", "slowlog|reset", "latency|reset", "pubsub|channels":
 		var sum int64
 		var all []any
 		var last any

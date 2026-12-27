@@ -160,6 +160,8 @@ func (*language) ColumnNames(stmt string) []string {
 		out = append(out, "password")
 	case n == "slowlog|get", n == "commandlog|get", n == "hotkeys|get":
 		out = append(out, "password") // whole commands of the applications
+	case strings.HasPrefix(n, "eval"), strings.HasPrefix(n, "fcall"), n == "hvals", n == "dump", n == "json.resp", n == "sort_ro", n == "sort":
+		out = append(out, "password") // values without the names of their fields
 	}
 	return out
 }
@@ -472,12 +474,13 @@ func groupOf(key string) string {
 	parts := strings.Split(key, ":")
 	for i, p := range parts {
 		digits := 0
-		for _, r := range p {
+		id := strings.TrimSuffix(strings.TrimPrefix(p, "{"), "}") // {hash tag}
+		for _, r := range id {
 			if r >= '0' && r <= '9' {
 				digits++
 			}
 		}
-		if len(parts) > 1 && i == len(parts)-1 || digits > 0 && (digits*2 >= len(p) || len(p) >= 16) || len(p) > 40 {
+		if len(parts) > 1 && i == len(parts)-1 || digits > 0 && (digits*2 >= len(id) || len(id) >= 16) || len(p) > 40 {
 			parts[i] = "*"
 		} else {
 			parts[i] = escapeGlob(p)

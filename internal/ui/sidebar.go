@@ -264,6 +264,13 @@ func (s *Sidebar) schemas(rr []treeRow, cs *connState, cat string, depth int, q 
 func (s *Sidebar) schemaRow(rr []treeRow, cs *connState, cat string, sc db.Schema, depth int, q string) []treeRow {
 	k := metaKey{cat, sc.Name}
 	sk := schemaKey(cs.id, k)
+	if cs.opensSchemas() {
+		if q == "" || strings.Contains(strings.ToLower(sc.Name), q) {
+			rr = append(rr, treeRow{key: sk, kind: nSchema, depth: depth, label: sc.Name, extra: sc.Extra, connID: cs.id,
+				icon: icKey, iconColor: pal.Accent, ref: db.ObjectRef{Catalog: cat, Schema: sc.Name, Type: db.ObjSchema}})
+		}
+		return rr
+	}
 	if q != "" {
 		objs, ok := cs.objects[k]
 		ek := "objects:" + k.catalog + "\x00" + k.schema
@@ -438,10 +445,23 @@ func (s *Sidebar) activate(r treeRow) {
 		}
 		s.expand(r.key, !s.expanded[r.key])
 	default:
-		if r.expandable {
+		switch {
+		case r.expandable:
 			s.expand(r.key, !s.expanded[r.key])
+		case r.kind == nSchema:
+			a.openKeys(r.connID, r.ref.Schema, "")
 		}
 	}
+}
+
+// opensSchemas reports whether schemas open in a view of their own (key
+// spaces) instead of listing objects.
+func (cs *connState) opensSchemas() bool {
+	if cs.conn == nil {
+		return false
+	}
+	n, ok := cs.conn.Catalog().(db.NoSchemaObjects)
+	return ok && n.OpensSchemas()
 }
 
 // sidebarWidth is the sidebar width in px.
@@ -606,6 +626,8 @@ func (s *Sidebar) layoutList(gtx C) D {
 				s.activate(r)
 			} else if r.expandable && r.kind != nObject && r.kind != nConn {
 				s.expand(r.key, !s.expanded[r.key])
+			} else if r.kind == nSchema && !r.expandable {
+				s.activate(r)
 			}
 		}
 		tg := s.tag(r.key)
@@ -831,6 +853,10 @@ func (s *Sidebar) refresh(r treeRow) {
 	case nCatalog:
 		cs.refreshCatalog(r.ref.Catalog)
 	case nSchema, nFolder:
+		if cs.opensSchemas() {
+			cs.refreshCatalog(r.ref.Catalog) // the key counts
+			break
+		}
 		cs.refreshSchema(keyOf(r.ref))
 	case nObject, nColumn:
 		ref := r.ref
@@ -860,8 +886,12 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		if cs.status == stReady {
 			add(icConsole, "New console", shortcutLabel("T"), false, func() { a.newConsole(r.connID, cs.defaultSchema(""), "") })
 			add(icPlug, "Disconnect", "", false, func() { a.requestDisconnect(r.connID, nil) })
-			if cs.docTools() != nil {
+			if cs.opensSchemas() {
+				items = append(items, a.keySpaceMenu(r.connID, cs.defaultSchema(""), false)...)
+			} else if cs.monitor() != nil {
 				add(icCluster, "Server activity", "", false, func() { a.openMonitor(r.connID) })
+			}
+			if cs.docTools() != nil {
 				add(icCluster, "Cluster status", "", false, func() { a.openCluster(r.connID) })
 				add(icCommand, "Translate SQL to MongoDB…", "", false, func() { a.openTranslate(r.connID, "") })
 			}
@@ -880,6 +910,14 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		sep()
 		add(icDelete, "Delete connection", "", true, func() { a.deleteConn(r.connID) })
 	case nCatalog, nSchema:
+		if r.kind == nSchema && cs.opensSchemas() {
+			add(icKey, "Browse keys", "Enter", false, func() { a.openKeys(r.connID, r.ref.Schema, "") })
+			items = append(items, a.keySpaceMenu(r.connID, r.ref.Schema, true)...)
+			sep()
+			add(icRefresh, "Refresh", "F5", false, func() { cs.refreshCatalog(r.ref.Catalog) })
+			add(icCopyText, "Copy name", "", false, func() { a.copyLater(r.label) })
+			break
+		}
 		add(icConsole, "New console here", "", false, func() { a.newConsoleIn(r.connID, r.ref.Catalog, r.ref.Schema, "") })
 		if cs.docTools() != nil && r.kind == nSchema {
 			dbRef := db.ObjectRef{Schema: r.ref.Schema}

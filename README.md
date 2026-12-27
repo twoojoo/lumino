@@ -21,8 +21,8 @@ binary for Linux, Windows and macOS.
 ## Databases
 
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-MongoDB, FerretDB, Cassandra / ScyllaDB and Trino — all with built-in pure-Go drivers, all covered by
-automated conformance tests.
+MongoDB, FerretDB, Redis, Valkey, Dragonfly, Cassandra / ScyllaDB and Trino — all with built-in
+pure-Go drivers, all covered by automated conformance tests.
 
 ## Features
 
@@ -43,6 +43,9 @@ automated conformance tests.
   and DDL.
 - **MongoDB**: mongosh console with JavaScript, table/tree/JSON views, document editing that keeps BSON
   types, aggregation pipeline builder with live preview, explain, index advisor and change streams.
+- **Redis, Valkey, Dragonfly**: key browser with incremental scan (tree by prefix, type, TTL, memory),
+  editors for every type with conflict detection, `redis-cli` console with completion, streams with
+  consumer groups, live Pub/Sub, server activity, memory analysis; Cluster, Sentinel, ACL.
 - **Assistant**: Anthropic or any OpenAI-compatible provider (Ollama included); reads the schema,
   samples rows with sensitive columns redacted, runs read-only queries, proposes SQL you insert yourself.
 - Ayu themes (dark, mirage, light), desktop notifications for long queries, signed self-updates.
@@ -51,6 +54,10 @@ automated conformance tests.
   <tr>
     <td width="50%" valign="top" align="center"><b>Review the SQL before saving</b><br><img src="internal/site/static/img/review.webp" width="100%" alt="Inline edits of a table and the generated SQL to review"></td>
     <td width="50%" valign="top" align="center"><b>MongoDB pipeline builder</b><br><img src="internal/site/static/img/pipeline-detail.webp" width="100%" alt="Aggregation pipeline builder with a live preview"></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center"><b>Redis key browser</b><br><img src="internal/site/static/img/keys.webp" width="100%" alt="Keys as a tree and the fields of a hash being edited"></td>
+    <td width="50%" valign="top" align="center"><b>Redis streams and consumer groups</b><br><img src="internal/site/static/img/stream.webp" width="100%" alt="Messages of a Redis stream"></td>
   </tr>
   <tr>
     <td width="50%" valign="top" align="center"><b>Table data with pending edits</b><br><img src="internal/site/static/img/table.webp" width="100%" alt="Table view with pending edits"></td>
@@ -113,7 +120,8 @@ an open cursor instead of loading them into memory.
 
 **Which databases does it support?**
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-MongoDB, FerretDB, Cassandra / ScyllaDB and Trino. No external drivers or client libraries to install.
+MongoDB, FerretDB, Redis, Valkey, Dragonfly, Cassandra / ScyllaDB and Trino. No external drivers or
+client libraries to install.
 
 **Can I use it safely on production databases?**
 Connections can be marked read-only (writes are blocked) or protected: every write asks for

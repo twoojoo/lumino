@@ -18,6 +18,7 @@ import (
 	"github.com/twoojoo/lumino/internal/db"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mongo"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/sqlite"
 	"github.com/twoojoo/lumino/internal/prefs"
 	"github.com/twoojoo/lumino/internal/secrets"

@@ -330,6 +330,91 @@ db.customers.updateOne({_id: ObjectId("65f1c0a2e4b0a1b2c3d4e5f6")}, {$set: {emai
 db.events.countDocuments({at: {$gte: ISODate("2026-01-01")}});`,
 	},
 	{
+		Slug: "redis", Driver: "redis", Name: "Redis",
+		Title:       "Redis GUI client and key browser — Lumino DB",
+		Description: "Lumino is a free, native Redis GUI for Linux, Windows and macOS: key browser, editors for every type, streams, Pub/Sub, console, memory analysis, Cluster.",
+		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
+		Intro: []string{
+			"Lumino talks to Redis with go-redis, a pure-Go client: standalone servers, Sentinel and Cluster, with ACL users, TLS and SSH tunnels that reach every node. The topology is detected when you connect.",
+			"A database opens in a key browser. Keys are found with incremental SCAN, never KEYS, and shown as a tree by their prefixes with type, time to live and memory. Big databases stay usable: the scan stops after a page and goes on when you ask.",
+			"Paste a redis:// or rediss:// URL to fill the connection form.",
+		},
+		Highlights: []string{
+			"Editors for strings, hashes (with the expiration of single fields), lists, sets, sorted sets, streams, JSON documents and time series; vector sets and probabilistic types can be inspected.",
+			"Changes are collected in the grid, reviewed as Redis commands and applied together with WATCH and MULTI: if another client changed what you edited, nothing is written.",
+			"Create, rename and delete keys, change expirations, delete everything under a prefix after a count and a confirmation. Creating or renaming never overwrites a key.",
+			"JSON is formatted, and values packed with gzip, zlib, zstd or MessagePack are shown decoded.",
+			"Console with the syntax of redis-cli: completion of commands, options and key names, scripts of several commands, results in a grid you can export.",
+			"Streams as a message log: ranges by id, date or age, live follow, add, delete and trim; consumer groups with their lag, pending messages, acknowledge and reposition.",
+			"Pub/Sub live: channels, patterns and keyspace notifications, with pause, filter and publish.",
+			"Server activity: memory, hit ratio and commands per second, clients with kill, slow commands, configuration, latency, replication or cluster nodes, modules, search indexes and ACL users.",
+			"Memory analysis by key prefix, with the biggest keys and the ones that never expire.",
+			"Commands are classified before they run: read-only connections refuse writes, protected ones confirm them, and FLUSHALL needs the typed confirmation.",
+		},
+		Notes: []string{
+			"Tested with Redis 8, standalone, with TLS and ACL, Cluster and Sentinel. KeyDB and managed services that speak the Redis protocol can be tried with this connection type, but are not part of the tests.",
+			"Read-only connections are enforced by Lumino, which classifies every command: for a guarantee of the server use an ACL user with +@read only.",
+			"There is no manual transaction mode: MULTI has no rollback. MULTI and WATCH work in the console, except in a cluster.",
+			"Sentinels must use the same password as the servers, or none.",
+		},
+		ExampleTitle: "Console",
+		Example: `# one command per line, quoted like in redis-cli
+HSET user:42 name "Ada Lovelace" email ada@example.com
+EXPIRE user:42 3600
+ZRANGE board:today 0 9 REV WITHSCORES
+XADD events * type signup user 42`,
+	},
+	{
+		Slug: "valkey", Driver: "valkey", Name: "Valkey",
+		Title:       "Valkey GUI client and key browser — Lumino DB",
+		Description: "Browse, edit and monitor Valkey with Lumino, a free native client for Linux, Windows and macOS: keys as a tree, typed editors, streams, Pub/Sub, console.",
+		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
+		Intro: []string{
+			"Valkey is the open-source fork of Redis under the Linux Foundation. Lumino has a connection type for it, tested against Valkey itself with the same conformance suite as Redis.",
+			"Commands, completion and key types are read from the server you are connected to, so the console offers what your version of Valkey supports. Paste a valkey:// or redis:// URL to fill the form.",
+		},
+		Highlights: []string{
+			"Key browser with incremental scan, a tree by prefix, type filter, time to live and memory of every key.",
+			"Editing of strings, hashes, lists, sets, sorted sets and streams, reviewed as commands and refused when another client changed the key meanwhile.",
+			"Streams with live follow and consumer groups, Pub/Sub with patterns and keyspace notifications.",
+			"Server activity, clients with kill, slow commands, configuration and memory analysis by prefix.",
+			"Read-only and protected connection policies, TLS with client certificates, SSH tunnels.",
+		},
+		Notes: []string{
+			"Read-only connections are enforced by Lumino, which classifies every command: for a guarantee of the server use an ACL user with +@read only.",
+			"There is no manual transaction mode: MULTI has no rollback.",
+		},
+		ExampleTitle: "Console",
+		Example: `SCAN 0 MATCH session:* COUNT 100
+HGETALL session:9f86d081
+XINFO GROUPS orders`,
+	},
+	{
+		Slug: "dragonfly", Driver: "dragonfly", Name: "Dragonfly",
+		Title:       "Dragonfly GUI client and key browser — Lumino DB",
+		Description: "Lumino is a free, native GUI for Dragonfly: browse keys as a tree, edit every type with a review, follow streams and Pub/Sub, watch memory and clients.",
+		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
+		Intro: []string{
+			"Dragonfly is a multi-threaded in-memory store that speaks the Redis protocol. Lumino has a connection type for it, tested against Dragonfly with the same conformance suite as Redis.",
+			"Where Dragonfly answers differently from Redis, Lumino adapts: it asks the server which commands it has, and shows only the views it supports.",
+		},
+		Highlights: []string{
+			"Key browser with incremental scan, a tree by prefix, type filter and time to live.",
+			"Editing of strings, hashes, lists, sets, sorted sets, streams and JSON documents, reviewed as commands before they run.",
+			"Streams with live follow and consumer groups, Pub/Sub live messages.",
+			"Server activity, clients, slow commands and configuration.",
+			"Read-only and protected connection policies, TLS and SSH tunnels.",
+		},
+		Notes: []string{
+			"The memory of small keys is not reported by Dragonfly: it shows as 0.",
+			"There is no manual transaction mode: MULTI has no rollback.",
+		},
+		ExampleTitle: "Console",
+		Example: `SET page:home "<html>…</html>" EX 300
+GET page:home
+INFO memory`,
+	},
+	{
 		Slug: "cassandra", Driver: "cassandra", Name: "Apache Cassandra",
 		Title:       "Apache Cassandra GUI client and CQL editor — Lumino DB",
 		Description: "Lumino is a free, native Cassandra GUI: CQL editor with completion, keyspaces, tables, materialized views, paging through large partitions, row editing.",

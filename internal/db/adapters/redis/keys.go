@@ -34,6 +34,8 @@ var _ db.KeyBrowser = (*conn)(nil)
 func (*conn) KeySeparator() string { return ":" }
 func (*conn) PatternHint() string  { return patternHint }
 
+func (*conn) PrefixPattern(prefix string) string { return escapeGlob(prefix) + "*" }
+
 // has reports whether the server knows a command.
 func (c *conn) has(cmd string) bool {
 	_, ok := c.lang.server[cmd]
@@ -46,6 +48,9 @@ var typeLabels = map[string]string{
 	"MBbloom--": "Bloom filter", "MBbloomCF": "Cuckoo filter", "CMSk-TYPE": "Count-min sketch",
 	"TopK-TYPE": "Top-K", "TDIS-TYPE": "t-digest",
 }
+
+var typeShort = map[string]string{"ReJSON-RL": "JSON", "TSDB-TYPE": "TS", "vectorset": "VECTOR", "MBbloom--": "BLOOM", "MBbloomCF": "CUCKOO",
+	"CMSk-TYPE": "CMS", "TopK-TYPE": "TOPK", "TDIS-TYPE": "TDIGEST"}
 
 // infoCmds describe the probabilistic types, whose content can't be read.
 var infoCmds = map[string]string{"MBbloom--": "BF.INFO", "MBbloomCF": "CF.INFO", "CMSk-TYPE": "CMS.INFO",
@@ -91,7 +96,19 @@ func (c *conn) KeyTypes() []db.KeyType {
 		}
 	}
 	for i := range out {
-		out[i].Label = typeLabels[out[i].Name]
+		t := &out[i]
+		t.Label, t.Short = typeLabels[t.Name], typeShort[t.Name]
+		if t.Short == "" {
+			t.Short = strings.ToUpper(t.Name)
+		}
+		for j := range t.Columns {
+			switch c := &t.Columns[j]; c.Name {
+			case "expires in", "index", "id", "time": // chosen by the server
+				c.Nullable = t.Name != "array"
+			default:
+				c.Nullable = false
+			}
+		}
 	}
 	return out
 }
@@ -334,7 +351,7 @@ func (c *conn) ReadKey(ctx context.Context, schema, key, filter, cursor string, 
 		return nil, err
 	}
 	if len(infos) == 0 {
-		return nil, fmt.Errorf("the key %s no longer exists", c.DisplayKey(key))
+		return nil, db.ErrKeyNotFound
 	}
 	kc := &db.KeyContent{Info: infos[0], Total: -1}
 	do := func(args ...any) (any, error) {
@@ -955,7 +972,7 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 				return err
 			}
 			if n == 0 {
-				return fmt.Errorf("the key %s no longer exists", c.DisplayKey(e.Key))
+				return db.ErrKeyNotFound
 			}
 		}
 		for _, ch := range checks {
@@ -992,7 +1009,7 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 	if err != nil && strings.HasPrefix(err.Error(), "CROSSSLOT") {
 		return &db.Error{Msg: err.Error(), Err: err, Hint: "In a cluster a key can only be renamed inside its slot: keep a common {hash tag}."}
 	}
-	if errors.Is(err, db.ErrKeyConflict) {
+	if errors.Is(err, db.ErrKeyConflict) || errors.Is(err, db.ErrKeyNotFound) {
 		return err
 	}
 	return c.mapError(err)

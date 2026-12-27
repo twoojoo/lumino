@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,13 +348,17 @@ func (t *Tools) query(ctx context.Context, sql string, limit int) (string, error
 		names[i] = c.Name
 	}
 	b.WriteString(strings.Join(names, "\t") + "\n")
+	// rows of a field and its value (fields of a hash, settings): the name
+	// of the field tells whether the value is sensitive
+	field := slices.IndexFunc(cols, func(c db.Column) bool { return c.DBType == "FIELD" })
 	for _, r := range rows {
 		cells := make([]string, len(r))
+		hide := field >= 0 && SensitiveColumn(db.CellText(r[field], db.KindText))
 		for i, v := range r {
 			switch {
 			case v == nil:
 				cells[i] = "NULL"
-			case all || SensitiveColumn(cols[i].Name):
+			case all || SensitiveColumn(cols[i].Name) || hide && i != field:
 				cells[i] = redacted
 			default:
 				cells[i] = RedactText(db.CellText(v, cols[i].Kind))

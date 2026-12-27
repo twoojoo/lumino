@@ -204,7 +204,7 @@ func TestPositions(t *testing.T) {
 }
 
 func TestGroupOf(t *testing.T) {
-	for in, want := range map[string]string{"user:42": "user:*", "user:42:cart": "user:*:*", "a:b:c": "a:b:*", "config": "config",
+	for in, want := range map[string]string{"user:42": "user:*", "user:42:cart": "user:*:*", "a:b:c": "a:b:*", "config": "config", "cart:{7}:items": "cart:*:*",
 		"session:9f86d081884c7d65:data": "session:*:*", "we[ird:1": `we\[ird:*`} {
 		if got := groupOf(in); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)

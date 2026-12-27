@@ -103,6 +103,10 @@ type CodeEditor struct {
 	OnChange      func()
 	OnContextMenu func(at image.Point)
 	Completer     func(e *CodeEditor) *compRequest
+	// the last completion request: its answer may come later
+	askedExplicit, askedFuzzy bool
+	askedAt                   tpos
+	askedVer                  int
 }
 
 // wantsEscape: Escape closes the completion popup or the find bar.
@@ -590,7 +594,7 @@ func (e *CodeEditor) onEdit(ev key.EditEvent) {
 		}
 	}
 	e.replaceSel(s, strings.ContainsAny(s, " \n\t,;"))
-	if r, n := utf8.DecodeRuneInString(s); n > 0 && n == len(s) && (isWordRune(r) || r == '.') {
+	if r, n := utf8.DecodeRuneInString(s); n > 0 && n == len(s) && (isWordRune(r) || r == '.' || e.wholeArgs() && !strings.ContainsRune(" \n\t'\"", r)) {
 		e.triggerCompletion(false)
 	} else if e.comp != nil {
 		e.comp = nil

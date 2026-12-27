@@ -14,6 +14,9 @@ import (
 // changed meanwhile: nothing was written.
 var ErrKeyConflict = errors.New("the key was changed by another client since it was read: nothing was written (reload it)")
 
+// ErrKeyNotFound is returned for a key that is gone.
+var ErrKeyNotFound = errors.New("the key no longer exists")
+
 // NoTTL is the TTL of keys that don't expire.
 const NoTTL = time.Duration(-1)
 
@@ -43,6 +46,7 @@ type KeyPage struct {
 type KeyType struct {
 	Name  string // as reported in KeyInfo.Type
 	Label string
+	Short string // a few letters for badges
 	// Columns of the elements (nil = the content can't be shown).
 	Columns []Column
 	// EditCols are the columns editable in existing elements.
@@ -89,6 +93,8 @@ type KeyBrowser interface {
 	KeySeparator() string // of the parts of a key name (":")
 	KeyTypes() []KeyType
 	PatternHint() string
+	// PrefixPattern is the pattern of the keys starting with prefix.
+	PrefixPattern(prefix string) string
 	// ScanKeys returns the next keys of a scan (about n; it may return none
 	// with a cursor: go on). A key can show up twice.
 	ScanKeys(ctx context.Context, db string, q KeyQuery, cursor string, n int) (KeyPage, error)

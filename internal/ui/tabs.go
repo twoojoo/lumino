@@ -257,6 +257,8 @@ func (a *App) restoreTabs() {
 			a.tabs = append(a.tabs, newConsoleTab(a, st))
 		case "table":
 			a.tabs = append(a.tabs, newTableTab(a, st))
+		case "keys":
+			a.tabs = append(a.tabs, newKeysTab(a, st))
 		default:
 			continue
 		}
