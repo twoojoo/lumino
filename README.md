@@ -47,11 +47,16 @@ automated conformance tests.
   samples rows with sensitive columns redacted, runs read-only queries, proposes SQL you insert yourself.
 - Ayu themes (dark, mirage, light), desktop notifications for long queries, signed self-updates.
 
-| Review the SQL before saving | MongoDB pipeline builder |
-|---|---|
-| ![Inline edits of a table and the generated SQL to review](internal/site/static/img/review-1x.webp) | ![Aggregation pipeline builder with a live preview](internal/site/static/img/pipeline-detail.webp) |
-| **Table data with pending edits** | **Light theme** |
-| ![Table view with pending edits](internal/site/static/img/table-1x.webp) | ![SQL console in the light theme](internal/site/static/img/light.webp) |
+<table>
+  <tr>
+    <td width="50%" valign="top" align="center"><b>Review the SQL before saving</b><br><img src="internal/site/static/img/review.webp" width="100%" alt="Inline edits of a table and the generated SQL to review"></td>
+    <td width="50%" valign="top" align="center"><b>MongoDB pipeline builder</b><br><img src="internal/site/static/img/pipeline-detail.webp" width="100%" alt="Aggregation pipeline builder with a live preview"></td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top" align="center"><b>Table data with pending edits</b><br><img src="internal/site/static/img/table.webp" width="100%" alt="Table view with pending edits"></td>
+    <td width="50%" valign="top" align="center"><b>Light theme</b><br><img src="internal/site/static/img/light.webp" width="100%" alt="SQL console in the light theme"></td>
+  </tr>
+</table>
 
 ## Install
 
