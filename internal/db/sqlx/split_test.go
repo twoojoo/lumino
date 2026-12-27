@@ -14,7 +14,7 @@ func texts(st []Statement) []string {
 	return out
 }
 
-var pgOpts = Options{DollarQuotes: true, NestedComments: true,
+var pgOpts = Options{DollarQuotes: true, NestedComments: true, EStrings: true,
 	BlockStart: func(w []string) bool { return hasSeq(w, "BEGIN", "ATOMIC") }}
 
 var myOpts = Options{Backticks: true, HashComments: true, BackslashEscape: true, Delimiter: true, AtParams: true,
@@ -296,7 +296,7 @@ func TestSplitReviewCases(t *testing.T) {
 	if got := Split("SELECT 1 -- c; x\n; SELECT 2", my); len(got) != 2 {
 		t.Errorf("MySQL '-- ' comment: %+v", got)
 	}
-	pg := &Options{DollarQuotes: true, NestedComments: true}
+	pg := &Options{DollarQuotes: true, NestedComments: true, EStrings: true}
 	if got := Split("SELECT E'a\nb\\'c'; SELECT 2; SELECT 3", pg); len(got) != 3 {
 		t.Errorf("multi-line E string: %+v", got)
 	}
@@ -309,5 +309,33 @@ func TestSplitOracleQQuotes(t *testing.T) {
 	got := texts(Split(s, o))
 	if len(got) != 3 || got[0] != "SELECT q'[it's; here]' FROM dual" || !strings.HasSuffix(got[1], "Q'!x'!' FROM dual") {
 		t.Fatalf("got %q", got)
+	}
+}
+
+// Only real literal prefixes belong to a string: DO'…' is a statement.
+func TestStringPrefixes(t *testing.T) {
+	first := func(s string, o *Options) TokKind { return Tokens(s, o)[0].Kind }
+	for _, s := range []string{"DO'x'", "U'x'", "ab'x'", "q'x'"} {
+		if first(s, &pgOpts) != TWord {
+			t.Errorf("%s: the word is hidden in the string", s)
+		}
+	}
+	for _, s := range []string{"E'a\\'b'", "N'x'", "x'00'", "B'1'"} {
+		if tk := Tokens(s, &pgOpts); len(tk) != 1 || tk[0].Kind != TString {
+			t.Errorf("%s: %+v", s, tk)
+		}
+	}
+	// no E'…' strings outside PostgreSQL: the backslash is a character
+	if got := Split(`SELECT 1e'\'; SELECT 2 --'`, &sqliteOpts); len(got) != 2 {
+		t.Errorf("SQLite e'\\': %+v", got)
+	}
+}
+
+// MySQL: "--" and a control character start a comment.
+func TestDashControlComment(t *testing.T) {
+	for _, c := range []string{"\x01", "\v", "\x7f", "\t"} {
+		if got := Split("SELECT 1 --"+c+"';\n; SELECT 2 -- '", &myOpts); len(got) != 2 {
+			t.Errorf("--%q: %+v", c, got)
+		}
 	}
 }

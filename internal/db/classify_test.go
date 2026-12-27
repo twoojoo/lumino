@@ -101,3 +101,33 @@ func TestClassifyDialects(t *testing.T) {
 		}
 	}
 }
+
+// Statements hidden from the words of the text are not reads.
+func TestClassifyHidden(t *testing.T) {
+	pg := &sqlx.Options{DollarQuotes: true, NestedComments: true, EStrings: true}
+	my := &sqlx.Options{Backticks: true, HashComments: true, BackslashEscape: true, DashSpace: true}
+	ms := &sqlx.Options{Brackets: true, AtParams: true, GoBatches: true, NestedComments: true}
+	for _, c := range []struct {
+		o    *sqlx.Options
+		q    string
+		read bool
+	}{
+		{pg, "DO'begin delete from t; end'", false},
+		{pg, "(SELECT 1) UNION (SELECT 2)", true},
+		{pg, "-- c", true},
+		{pg, "/* c */ ;", true},
+		{pg, "'x'", false},
+		{my, "--\v '\nDELETE FROM t -- '", false},
+		{my, "\x01 SELECT 1", false},
+		{ms, "SELECT 1 COMMIT EXEC('DELETE FROM t')", false},
+		{ms, "SELECT 1 EXECUTE @p", false},
+		{ms, "[xp_cmdshell] 'dir'", false},
+		{ms, "SELECT 1 /*/**/'*/ DELETE FROM t /*/**/'*/", false},
+		{ms, ";WITH x AS (SELECT 1 a) SELECT a FROM x", true},
+		{ms, "SELECT [exec], N'x' FROM t WHERE a = @p", true},
+	} {
+		if got := Classify(c.q, c.o); (got == StmtRead) != c.read {
+			t.Errorf("%q: %v", c.q, got)
+		}
+	}
+}

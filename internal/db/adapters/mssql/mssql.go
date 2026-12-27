@@ -28,7 +28,7 @@ type Driver struct{}
 var caps = db.Capabilities{
 	Schemas: true, Transactions: true, Cancel: true, ForeignKeys: true, Sequences: true, Functions: true,
 	Procedures: true, Triggers: true, Views: true, Insert: true, Update: true, Delete: true, TLS: true,
-	MultiResultSets: true,
+	MultiResultSets: true, UncheckedBatches: true,
 }
 
 func (Driver) Info() db.Info {
@@ -71,7 +71,7 @@ sql_variant hierarchyid geography geometry rowversion json vector
 `)
 
 var lexOptions = sqlx.Options{
-	Brackets: true, AtParams: true, GoBatches: true, BatchBlocks: true,
+	Brackets: true, AtParams: true, GoBatches: true, BatchBlocks: true, NestedComments: true,
 	BlockStart: func(w []string) bool {
 		if len(w) < 2 || w[0] != "CREATE" && w[0] != "ALTER" {
 			return false

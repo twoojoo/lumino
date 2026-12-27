@@ -48,9 +48,11 @@ type Options struct {
 	AtParams           bool // @name variables/params (SQL Server, MySQL user vars)
 	ColonParams        bool // :name binds (Oracle)
 
-	// DashSpace: "--" starts a comment only when followed by a space or the
-	// end of the line (MySQL: 5--3 is 5 - -3).
+	// DashSpace: "--" starts a comment only when followed by a space, a
+	// control character or the end of the line (MySQL: 5--3 is 5 - -3).
 	DashSpace bool
+	// EStrings: E'…' strings take backslash escapes (PostgreSQL).
+	EStrings bool
 
 	// Splitter rules.
 	Delimiter bool // MySQL client "DELIMITER //" lines
@@ -121,7 +123,29 @@ func isIdent(c byte) bool { return isIdentStart(c) || c >= '0' && c <= '9' || c 
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
-func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' }
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'
+}
+
+// lineCommentAt reports whether the "--" at i starts a comment.
+func lineCommentAt(s string, i int, o *Options) bool {
+	if s[i] != '-' || i+1 >= len(s) || s[i+1] != '-' {
+		return false
+	}
+	return !o.DashSpace || i+2 >= len(s) || s[i+2] <= ' ' || s[i+2] == 0x7f
+}
+
+// stringPrefix reports whether a word glued to a quote belongs to the
+// literal. Any other word is code: PostgreSQL runs DO'…'.
+func stringPrefix(w string, o *Options) bool {
+	switch w {
+	case "n", "N", "x", "X", "b", "B":
+		return true
+	case "e", "E":
+		return o.EStrings
+	}
+	return false
+}
 
 const operatorChars = "+-*/<>=~!@#%^&|`?:"
 
@@ -178,7 +202,7 @@ func lex(s string, st State, o *Options, out []Token) ([]Token, State) {
 				i++
 			}
 			emit(TSpace, start, i)
-		case c == '-' && i+1 < n && s[i+1] == '-' && (!o.DashSpace || i+2 >= n || isSpace(s[i+2])),
+		case lineCommentAt(s, i, o),
 			o.HashComments && c == '#',
 			o.SlashComments && c == '/' && i+1 < n && s[i+1] == '/':
 			emit(TComment, start, n)
@@ -266,9 +290,9 @@ func lex(s string, st State, o *Options, out []Token) ([]Token, State) {
 				}
 				continue
 			}
-			// prefixed strings: E'..', N'..', X'..', B'..', U&'..'
-			if i < n && s[i] == '\'' && i-start <= 2 {
-				esc := o.BackslashEscape || strings.EqualFold(s[start:i], "e")
+			// prefixed strings: E'..', N'..', X'..', B'..'
+			if i < n && s[i] == '\'' && stringPrefix(s[start:i], o) {
+				esc := o.BackslashEscape || s[start] == 'e' || s[start] == 'E'
 				j, ok := scanQuoted(s, i+1, '\'', esc)
 				emit(TString, start, j)
 				i = j
@@ -284,7 +308,7 @@ func lex(s string, st State, o *Options, out []Token) ([]Token, State) {
 		case strings.IndexByte(operatorChars, c) >= 0:
 			for i < n && strings.IndexByte(operatorChars, s[i]) >= 0 {
 				// don't swallow the start of a comment
-				if i > start && (s[i] == '-' && i+1 < n && s[i+1] == '-' && (!o.DashSpace || i+2 >= n || isSpace(s[i+2])) || s[i] == '/' && i+1 < n && s[i+1] == '*') {
+				if i > start && (lineCommentAt(s, i, o) || s[i] == '/' && i+1 < n && s[i+1] == '*') {
 					break
 				}
 				i++

@@ -119,11 +119,13 @@ Cassandra / ScyllaDB and Trino. No external drivers or client libraries to insta
 **Can I use it safely on production databases?**
 Connections can be marked read-only (writes are blocked) or protected: every write asks for
 confirmation, destructive statements must be confirmed by typing, and consoles start in manual
-transaction mode.
+transaction mode. These checks prevent mistakes, they are not a security boundary: SQL Server, for one,
+has no read-only sessions. To run scripts you don't trust, connect with a database user that can only read.
 
 **Does the AI assistant send my data anywhere?**
 Only if you configure it, to the provider you choose (a local Ollama model works too). Its database
-tools are read-only and columns with sensitive names are redacted from samples.
+tools are read-only (on SQL Server it proposes queries but doesn't run them) and columns with sensitive
+names are redacted from samples.
 
 ## Development
 

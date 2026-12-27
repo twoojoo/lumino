@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
+	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
 const maxToolOutput = 14000
@@ -36,6 +37,18 @@ func intProp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
 
+// queriesAllowed returns why the model can't run statements it wrote, or
+// nil. Sampling a table is always allowed: Lumino writes that query.
+func (t *Tools) queriesAllowed() error {
+	if !t.AllowQueries {
+		return errors.New("running queries is disabled in the assistant settings")
+	}
+	if t.Conn != nil && t.Conn.Caps().UncheckedBatches {
+		return errors.New("queries can't be run from the assistant on this database: it has no read-only sessions (use propose_sql)")
+	}
+	return nil
+}
+
 // Specs lists the tools exposed to the model.
 func (t *Tools) Specs() []ToolSpec {
 	mk := func(name, desc string, props map[string]any, req ...string) ToolSpec {
@@ -58,7 +71,7 @@ func (t *Tools) Specs() []ToolSpec {
 		mk("propose_sql", "Propose a "+lang+" statement to the user (shown with an Insert button). Use it for any statement that changes data or schema, and for queries the user should run.",
 			map[string]any{"sql": strProp("The " + lang + " statement(s)"), "reason": strProp("Short explanation")}, "sql"),
 	}
-	if t.AllowQueries {
+	if t.queriesAllowed() == nil {
 		specs = append(specs,
 			mk("run_query", "Run a read-only query (SELECT/SHOW/EXPLAIN) and get at most 50 rows. Statements that change anything are refused.",
 				map[string]any{"sql": strProp("A single read-only statement")}, "sql"),
@@ -199,13 +212,13 @@ func (t *Tools) Run(ctx context.Context, call ToolCall) (string, error) {
 		}
 		return t.query(ctx, q, n)
 	case "run_query":
-		if !t.AllowQueries {
-			return "", errors.New("running queries is disabled in the assistant settings")
+		if err := t.queriesAllowed(); err != nil {
+			return "", err
 		}
 		return t.query(ctx, a.SQL, 50)
 	case "explain":
-		if !t.AllowQueries {
-			return "", errors.New("running queries is disabled in the assistant settings")
+		if err := t.queriesAllowed(); err != nil {
+			return "", err
 		}
 		q, err := lang.Explain(a.SQL)
 		if errors.Is(err, db.ErrNotSupported) {
@@ -228,6 +241,26 @@ func (t *Tools) Run(ctx context.Context, call ToolCall) (string, error) {
 	return "", fmt.Errorf("unknown tool %q", call.Name)
 }
 
+// crInLineComment reports whether a line comment holds a carriage return
+// that is not part of a CRLF. Some servers end the comment there and run
+// the rest of the line, others don't: neither reading can be trusted.
+func crInLineComment(lang db.Language, sql string) bool {
+	var st db.LexState
+	for line := range strings.SplitSeq(sql, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		var toks []sqlx.Token
+		toks, st = lang.LexLine(line, st)
+		for _, k := range toks {
+			txt := line[k.Start:k.End]
+			if k.Kind == sqlx.TComment && strings.Contains(txt, "\r") &&
+				(strings.HasPrefix(txt, "--") || strings.HasPrefix(txt, "#") || strings.HasPrefix(txt, "//")) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // query runs one read-only statement on a read-only session. Several
 // layers guard it: the statement must split to exactly one read statement,
 // the session is set read-only by the server (or, where that is not
@@ -238,6 +271,9 @@ func (t *Tools) query(ctx context.Context, sql string, limit int) (string, error
 	// every write it attempts (checked operation by operation)
 	dynamic := db.IsDynamic(lang, strings.TrimSpace(sql))
 	if !dynamic {
+		if crInLineComment(lang, sql) {
+			return "", errors.New("refused: a comment contains a carriage return; end lines with \\n")
+		}
 		stmts := lang.Split(sql)
 		if len(stmts) != 1 {
 			return "", fmt.Errorf("refused: run exactly one statement (got %d)", len(stmts))

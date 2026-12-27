@@ -56,6 +56,7 @@ numrange tsrange tstzrange
 var LexOptions = sqlx.Options{
 	DollarQuotes:   true,
 	NestedComments: true,
+	EStrings:       true,
 	BlockStart: func(w []string) bool {
 		// SQL-standard function bodies: BEGIN ATOMIC … END
 		for i := 0; i+1 < len(w); i++ {

@@ -112,6 +112,7 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		mc.AllowCleartextPasswords = cfg.TLS.Enabled()
 	}
 	mc.MultiStatements = false
+	mc.AllowAllFiles = false // the server could read any local file
 	mc.Params = sessionVars
 	if mc.ConnectionAttributes == "" {
 		mc.ConnectionAttributes = "program_name:lumino"
@@ -220,7 +221,9 @@ func dsnConfig(params map[string]string, allowTLS bool) (*mysql.Config, map[stri
 		case "loc", "connectionAttributes":
 			v = url.QueryEscape(v) // unescaped by the driver
 		default:
-			if strings.ContainsAny(v, "&") {
+			// & starts another option; the driver looks for the options
+			// after the last /, so a / would start another list of them
+			if strings.ContainsAny(v, "&/") {
 				return nil, nil, nil, fmt.Errorf("parameter %s: invalid value %q", k, v)
 			}
 		}

@@ -983,7 +983,7 @@ func (s *AISettings) Layout(gtx C) D {
 							return toggle(gtx, th, &s.ctxBtn, "Enable the assistant for "+a.connState(s.connID).name(), s.ctxOn)
 						}),
 						layout.Rigid(func(gtx C) D {
-							return toggle(gtx, th, &s.qBtn, "Let the assistant run read-only queries (never on protected connections)", s.queriesOn)
+							return toggle(gtx, th, &s.qBtn, "Let the assistant run read-only queries (never on protected connections or SQL Server)", s.queriesOn)
 						}),
 					)
 				}),
