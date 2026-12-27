@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -616,7 +617,35 @@ type check struct {
 	args []string
 	want func(v any) bool
 	fail error // instead of ErrKeyConflict
+	// refuse, when set, decides instead of want and fail.
+	refuse func(v any) error
+}
 
+// step is a command of an edit. One with an argument that is only known
+// under WATCH (a remaining time to live) reads it with from: bind returns
+// the arguments to send, nil when the command isn't needed.
+type step struct {
+	args []string
+	from []string
+	bind func(v any) []string
+}
+
+// keepTTL is the PEXPIRE or HPEXPIRE command giving back the time to live
+// that another command of the edit removes: read is the one reading it, i
+// the position of the milliseconds in args.
+func keepTTL(args []string, i int, read ...string) step {
+	return step{args: args, from: read, bind: func(v any) []string {
+		if l, ok := v.([]any); ok && len(l) == 1 {
+			v = l[0]
+		}
+		ms, ok := v.(int64)
+		if !ok || ms < 0 {
+			return nil // it doesn't expire (any more)
+		}
+		out := slices.Clone(args)
+		out[i] = strconv.FormatInt(max(ms, 1), 10)
+		return out
+	}}
 }
 
 func same(want string) func(any) bool {
@@ -653,8 +682,12 @@ func at(r db.Row, i int) any {
 }
 
 // plan turns an edit into commands and the checks made under WATCH.
-func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
-	run := func(args ...string) { cmds = append(cmds, args) }
+func (c *conn) plan(e db.KeyEdit) (cmds []step, checks []check, err error) {
+	run := func(args ...string) { cmds = append(cmds, step{args: args}) }
+	// removals run after the additions: a key left empty in between would
+	// be deleted, and created again without its expiration
+	var removals []step
+	remove := func(args ...string) { removals = append(removals, step{args: args}) }
 	k := e.Key
 	if k == "" && e.Create {
 		return nil, nil, errors.New("type the name of the key")
@@ -678,8 +711,19 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 	taken := func(what string, v any) error {
 		return fmt.Errorf("the %s %s is already there", what, quoteArg(str(v)))
 	}
+	// two changes ending in the same place would overwrite each other
+	targets := map[string]bool{}
+	target := func(what, v string) error {
+		if targets[v] {
+			return fmt.Errorf("two changes write the %s %s", what, quoteArg(v))
+		}
+		targets[v] = true
+		return nil
+	}
 	dels := 0
-	var pushes [][]string
+	var pushes []step
+	var auto []step // stream entries with an id given by the server
+	var last streamID
 	for _, op := range e.Ops {
 		o, w := op.Old, op.New
 		if o == nil && w == nil {
@@ -705,21 +749,27 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 				checks = append(checks, check{args: []string{"JSON.GET", k}, want: same(str(at(o, 0)))})
 			}
 			run("JSON.SET", k, "$", v)
+			if o != nil && e.TTL == nil && c.product == "Dragonfly" { // it removes the expiration
+				cmds = append(cmds, keepTTL([]string{"PEXPIRE", k, "<remaining milliseconds>"}, 2, "PTTL", k))
+			}
 		case "hash":
 			nf := str(at(w, 0))
 			if o != nil {
 				f := str(at(o, 0))
 				checks = append(checks, check{args: []string{"HGET", k, f}, want: same(str(at(o, 1)))})
 				if w == nil {
-					run("HDEL", k, f)
+					remove("HDEL", k, f)
 					continue
 				}
 				if nf != f {
-					run("HDEL", k, f)
+					remove("HDEL", k, f)
 				}
 			}
 			if at(w, 0) == nil {
 				return nil, nil, errors.New("type the name of the field")
+			}
+			if err := target("field", nf); err != nil {
+				return nil, nil, err
 			}
 			if o == nil || nf != str(at(o, 0)) {
 				checks = append(checks, check{args: []string{"HEXISTS", k, nf}, want: zero, fail: taken("field", nf)})
@@ -728,24 +778,38 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 			if valueChanged {
 				run("HSET", k, nf, str(at(w, 1)))
 			}
-			if ttl := at(w, 2); ttl != nil && strings.TrimSpace(str(ttl)) != "" {
-				// HSET removes the expiration of a field: set it again
-				if valueChanged || str(ttl) != str(at(o, 2)) {
-					d, err := db.ParseTTL(str(ttl))
+			expire := func(d time.Duration) []string {
+				return []string{"HPEXPIRE", k, strconv.FormatInt(d.Milliseconds(), 10), "FIELDS", "1", nf}
+			}
+			ttl := str(at(w, 2))
+			switch {
+			case o != nil && at(o, 2) != nil && ttl == str(at(o, 2)):
+				// HSET removes the expiration of a field: give it back as it
+				// is now, not as it was read
+				if valueChanged {
+					d, err := db.ParseTTL(ttl)
 					if err != nil {
-						return nil, nil, err
+						d = time.Millisecond // "0ms"
 					}
-					run("HPEXPIRE", k, strconv.FormatInt(d.Milliseconds(), 10), "FIELDS", "1", nf)
+					cmds = append(cmds, keepTTL(expire(d), 2, "HPTTL", k, "FIELDS", "1", str(at(o, 0))))
 				}
-			} else if at(o, 2) != nil && !valueChanged {
-				run("HPERSIST", k, "FIELDS", "1", nf)
+			default:
+				d, err := db.ParseTTL(ttl)
+				if err != nil {
+					return nil, nil, err
+				}
+				if d != db.NoTTL {
+					run(expire(d)...)
+				} else if at(o, 2) != nil && !valueChanged {
+					run("HPERSIST", k, "FIELDS", "1", nf)
+				}
 			}
 		case "list":
 			if o == nil {
 				if ix := at(w, 0); ix != nil && str(ix) == "0" {
-					pushes = append(pushes, []string{"LPUSH", k, str(at(w, 1))})
+					pushes = append(pushes, step{args: []string{"LPUSH", k, str(at(w, 1))}})
 				} else {
-					pushes = append(pushes, []string{"RPUSH", k, str(at(w, 1))})
+					pushes = append(pushes, step{args: []string{"RPUSH", k, str(at(w, 1))}})
 				}
 				continue
 			}
@@ -764,10 +828,13 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 				if w != nil && str(at(w, 0)) == m {
 					continue
 				}
-				run("SREM", k, m)
+				remove("SREM", k, m)
 			}
 			if w != nil {
 				m := str(at(w, 0))
+				if err := target("member", m); err != nil {
+					return nil, nil, err
+				}
 				checks = append(checks, check{args: []string{"SISMEMBER", k, m}, want: zero, fail: taken("member", m)})
 				run("SADD", k, m)
 			}
@@ -780,7 +847,7 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 				m := str(at(o, 0))
 				checks = append(checks, check{args: []string{"ZSCORE", k, m}, want: sameNumber(f)})
 				if w == nil || str(at(w, 0)) != m {
-					run("ZREM", k, m)
+					remove("ZREM", k, m)
 				}
 			}
 			if w != nil {
@@ -789,6 +856,9 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 					return nil, nil, fmt.Errorf("score: %w", err)
 				}
 				m := str(at(w, 0))
+				if err := target("member", m); err != nil {
+					return nil, nil, err
+				}
 				if o == nil || m != str(at(o, 0)) {
 					checks = append(checks, check{args: []string{"ZSCORE", k, m}, want: func(v any) bool { return v == nil }, fail: taken("member", m)})
 				}
@@ -804,9 +874,33 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 				return nil, nil, err
 			}
 			id := strings.TrimSpace(str(at(w, 0)))
-			if id == "" {
-				id = "*"
+			if id == "" || id == "*" {
+				// after the ones with an id, which must be in order
+				auto = append(auto, step{args: append([]string{"XADD", k, "*"}, kv...)})
+				continue
 			}
+			n, err := parseStreamID(id)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !n.after(last) {
+				return nil, nil, fmt.Errorf("the id %s must be greater than %s, the one before it", id, last)
+			}
+			if last == (streamID{}) && !e.Create {
+				checks = append(checks, check{args: []string{"XINFO", "STREAM", k}, refuse: func(v any) error {
+					l, _ := v.([]any)
+					for i := 0; i+1 < len(l); i += 2 {
+						if str(l[i]) != "last-generated-id" {
+							continue
+						}
+						if cur, err := parseStreamID(str(l[i+1])); err == nil && !n.after(cur) {
+							return fmt.Errorf("the id %s must be greater than %s, the last one of the stream", id, cur)
+						}
+					}
+					return nil
+				}})
+			}
+			last = n
 			run(append([]string{"XADD", k, id}, kv...)...)
 		case "TSDB-TYPE":
 			ms := func(v any) (string, error) {
@@ -848,6 +942,18 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 			if err != nil {
 				return nil, nil, fmt.Errorf("value: %w", err)
 			}
+			if ts == "*" && targets[ts] {
+				return nil, nil, errors.New("type the time of the samples: only one can have the current time")
+			}
+			if err := target("sample at", ts); err != nil {
+				return nil, nil, err
+			}
+			if o == nil && !e.Create && ts != "*" {
+				checks = append(checks, check{args: []string{"TS.RANGE", k, ts, ts}, want: func(v any) bool {
+					l, _ := v.([]any)
+					return len(l) == 0
+				}, fail: taken("sample at", at(w, 0))})
+			}
 			if o != nil {
 				run("TS.ADD", k, ts, s, "ON_DUPLICATE", "LAST")
 			} else {
@@ -864,8 +970,11 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 				return nil, nil, errors.New("type the index of the element")
 			}
 			if w == nil {
-				run("ARDEL", k, str(ixv))
+				remove("ARDEL", k, str(ixv))
 				continue
+			}
+			if err := target("index", strconv.FormatInt(ix, 10)); err != nil {
+				return nil, nil, err
 			}
 			if o == nil && !e.Create {
 				checks = append(checks, check{args: []string{"ARGET", k, str(ixv)}, want: func(v any) bool { return v == nil }, fail: taken("index", str(ixv))})
@@ -877,10 +986,11 @@ func (c *conn) plan(e db.KeyEdit) (cmds [][]string, checks []check, err error) {
 			return nil, nil, fmt.Errorf("keys of type %q can't be edited", e.Type)
 		}
 	}
+	cmds = append(append(cmds, pushes...), auto...)
 	if dels > 0 {
 		run("LREM", k, "0", tombstone)
 	}
-	cmds = append(cmds, pushes...)
+	cmds = append(cmds, removals...)
 	if e.TTL != nil {
 		switch {
 		case *e.TTL == db.NoTTL:
@@ -944,7 +1054,7 @@ func (c *conn) KeyStatements(e db.KeyEdit) ([]string, error) {
 	}
 	out := make([]string, len(cmds))
 	for i, a := range cmds {
-		out[i] = command(a...)
+		out[i] = command(a.args...)
 	}
 	return out, nil
 }
@@ -975,13 +1085,23 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 				return db.ErrKeyNotFound
 			}
 		}
+		read := func(args []string) (any, error) {
+			v, err := tx.Do(ctx, anys(args)...).Result()
+			if errors.Is(err, redis.Nil) {
+				return nil, nil
+			}
+			return v, err
+		}
 		for _, ch := range checks {
-			v, err := tx.Do(ctx, anys(ch.args)...).Result()
-			if err != nil && !errors.Is(err, redis.Nil) {
+			v, err := read(ch.args)
+			if err != nil {
 				return err
 			}
-			if errors.Is(err, redis.Nil) {
-				v = nil
+			if ch.refuse != nil {
+				if err := ch.refuse(v); err != nil {
+					return err
+				}
+				continue
 			}
 			if !ch.want(v) {
 				if ch.fail != nil {
@@ -990,13 +1110,27 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 				return db.ErrKeyConflict
 			}
 		}
-		_, err := tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
-			for _, a := range cmds {
+		var send [][]string
+		for _, s := range cmds {
+			args := s.args
+			if s.bind != nil {
+				v, err := read(s.from)
+				if err != nil {
+					return err
+				}
+				if args = s.bind(v); args == nil {
+					continue
+				}
+			}
+			send = append(send, args)
+		}
+		done, err := tx.TxPipelined(ctx, func(p redis.Pipeliner) error {
+			for _, a := range send {
 				p.Do(ctx, anys(a)...)
 			}
 			return nil
 		})
-		return err
+		return partial(send, done, err)
 	}
 	if cc, ok := cl.(*redis.ClusterClient); ok {
 		err = c.routed(ctx, cc, e.Key, func(n *redis.Client, _ bool) error { return n.Watch(ctx, change, keys...) })
@@ -1009,10 +1143,62 @@ func (c *conn) ApplyKeyEdit(ctx context.Context, e db.KeyEdit) error {
 	if err != nil && strings.HasPrefix(err.Error(), "CROSSSLOT") {
 		return &db.Error{Msg: err.Error(), Err: err, Hint: "In a cluster a key can only be renamed inside its slot: keep a common {hash tag}."}
 	}
-	if errors.Is(err, db.ErrKeyConflict) || errors.Is(err, db.ErrKeyNotFound) {
+	if errors.Is(err, db.ErrKeyConflict) || errors.Is(err, db.ErrKeyNotFound) || errors.Is(err, db.ErrKeyPartial) {
 		return err
 	}
 	return c.mapError(err)
+}
+
+// partial tells the errors of a transaction that ran in part: a command
+// failing in EXEC doesn't undo the others.
+func partial(send [][]string, done []redis.Cmder, err error) error {
+	var re redis.Error
+	if err == nil || !errors.As(err, &re) || errors.Is(err, redis.TxFailedErr) || redis.IsExecAbortError(err) {
+		return err
+	}
+	applied, failed := 0, ""
+	for i, d := range done {
+		if x, ok := d.(*redis.Cmd); ok && x.Err() == nil && x.Val() != nil {
+			applied++
+		} else if failed == "" && d.Err() != nil && i < len(send) {
+			failed = command(send[i]...) + ": " + d.Err().Error()
+		}
+	}
+	if applied == 0 {
+		return err
+	}
+	return fmt.Errorf("%w: %d of %d commands were applied. %s", db.ErrKeyPartial, applied, len(done), failed)
+}
+
+// streamID is the id of a stream entry; auto = the sequence is given by
+// the server (1700000000000-*).
+type streamID struct {
+	ms, seq uint64
+	auto    bool
+}
+
+func (i streamID) String() string { return fmt.Sprintf("%d-%d", i.ms, i.seq) }
+
+func (i streamID) after(o streamID) bool {
+	if i.auto {
+		return i.ms >= o.ms
+	}
+	return i.ms > o.ms || i.ms == o.ms && !o.auto && i.seq > o.seq
+}
+
+func parseStreamID(s string) (streamID, error) {
+	a, b, two := strings.Cut(s, "-")
+	var id streamID
+	ms, err := strconv.ParseUint(a, 10, 64)
+	if id.ms = ms; err == nil && b == "*" {
+		id.auto = true
+	} else if err == nil && two {
+		id.seq, err = strconv.ParseUint(b, 10, 64)
+	}
+	if err != nil {
+		return id, fmt.Errorf("%q is not an id: write milliseconds-sequence, or leave it empty", s)
+	}
+	return id, nil
 }
 
 func (c *conn) DeleteKeys(ctx context.Context, schema string, keys []string, progress func(int64)) (int64, error) {

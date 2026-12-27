@@ -283,6 +283,9 @@ func (t *Tools) query(ctx context.Context, sql string, limit int) (string, error
 		if k := lang.Classify(sql); k != db.StmtRead {
 			return "", fmt.Errorf("refused: this is a %s statement; only read-only queries can run (use propose_sql)", k)
 		}
+		if why := db.CostlyRead(lang, sql); why != "" {
+			return "", fmt.Errorf("refused: %s", why)
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()

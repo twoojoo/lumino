@@ -116,6 +116,11 @@ func TestClassify(t *testing.T) {
 			t.Errorf("%q: %v, want %v", stmt, got, want)
 		}
 	}
+	for _, c := range []string{"timeseries.clusterset", "search.clusterrefresh", "new.clusterset"} {
+		if k := classify([]string{c, "a"}, map[string]bool{c: true}); !k.Modifies() {
+			t.Errorf("%s: %v", c, k)
+		}
+	}
 	// commands of modules the tables don't know: the server's flag
 	if k := classify([]string{"MY.READ", "a"}, map[string]bool{"my.read": true}); k != db.StmtRead {
 		t.Error(k)
@@ -181,6 +186,25 @@ func TestShape(t *testing.T) {
 	if r.rows[1][0] != "b" || r.rows[1][1] != nil {
 		t.Fatalf("%+v", r.rows)
 	}
+	r = shape("xrange", []string{"XRANGE"}, []any{[]any{"1-0", []any{"a", "1", "a", "2", "b", "3"}}}, db.StmtRead)
+	if r.rows[0][1] != `["1","2"]` || r.rows[0][2] != "3" {
+		t.Fatalf("%+v", r.rows)
+	}
+	r = shape("ft.search", []string{"FT.SEARCH", "i", "*", "RETURN", "0"}, []any{int64(4), "k1", "k2", "k3", "k4"}, db.StmtRead)
+	if len(r.rows) != 4 {
+		t.Fatalf("%+v", r.rows)
+	}
+	for _, c := range []string{"GETDEL k", "SET k v GET", "HGET h f", "EVAL x 0"} {
+		a := strings.Fields(c)
+		for _, v := range []string{"OK", "QUEUED"} {
+			if r = shape(strings.ToLower(a[0]), a, v, classify(a, nil)); len(r.rows) != 1 || r.rows[0][0] != v {
+				t.Fatalf("%s: %+v", c, r)
+			}
+		}
+	}
+	if r = shape("set", []string{"SET", "get", "get"}, "OK", db.StmtWrite); len(r.rows) != 0 {
+		t.Fatalf("%+v", r)
+	}
 	// odd replies never panic
 	for _, n := range []string{"scan", "xrange", "xread", "slowlog|get", "ft.search", "ft.aggregate", "hgetall", "time", "geopos", "xinfo|groups", "ts.range", "arscan", "config|get", "xpending", "zrange"} {
 		for _, v := range []any{[]any{}, []any{"a"}, []any{nil, nil, nil}, []any{int64(1), "x"}, []any{[]any{}}, []any{[]any{"a"}}, []any{[]any{nil, nil}}, nil, int64(1), "s"} {
@@ -223,8 +247,14 @@ func TestPlan(t *testing.T) {
 		{db.KeyEdit{Key: "k", Type: "string", Create: true, Ops: []db.KeyOp{{New: db.Row{"b"}}}, TTL: &ttl}, "SET k b|PEXPIRE k 90000"},
 		{db.KeyEdit{Key: "k", Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"f", "1", "1h"}, New: db.Row{"f", "2", "1h"}}}}, "HSET k f 2|HPEXPIRE k 3600000 FIELDS 1 f"},
 		{db.KeyEdit{Key: "k", Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"f", "1", "1h"}, New: db.Row{"f", "1", nil}}}}, "HPERSIST k FIELDS 1 f"},
-		{db.KeyEdit{Key: "k", Type: "list", Ops: []db.KeyOp{{New: db.Row{nil, "z"}}, {Old: db.Row{int64(1), "x"}}}}, "LSET k 1 " + tombstone + "|LREM k 0 " + tombstone + "|RPUSH k z"},
+		{db.KeyEdit{Key: "k", Type: "list", Ops: []db.KeyOp{{New: db.Row{nil, "z"}}, {Old: db.Row{int64(1), "x"}}}}, "LSET k 1 " + tombstone + "|RPUSH k z|LREM k 0 " + tombstone},
 		{db.KeyEdit{Key: "k", Type: "string", Rename: "a b"}, "RENAMENX k 'a b'"},
+		// additions first: an empty key would lose its expiration
+		{db.KeyEdit{Key: "k", Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"f", "1", nil}, New: db.Row{"g", "1", nil}}}}, "HSET k g 1|HDEL k f"},
+		{db.KeyEdit{Key: "k", Type: "set", Ops: []db.KeyOp{{Old: db.Row{"a"}}, {New: db.Row{"b"}}}}, "SADD k b|SREM k a"},
+		{db.KeyEdit{Key: "k", Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"f", "1", nil}, New: db.Row{"f", "1", "never"}}}, Rename: "z"}, "RENAMENX k z"},
+		{db.KeyEdit{Key: "k", Type: "hash", Ops: []db.KeyOp{{New: db.Row{"f", "1", "-1"}}}}, "HSET k f 1"},
+		{db.KeyEdit{Key: "k", Type: "stream", Ops: []db.KeyOp{{New: db.Row{nil, `{"a":1}`}}, {New: db.Row{"5-1", `{"a":2}`}}, {New: db.Row{"5-*", `{"a":3}`}}}}, "XADD k 5-1 a 2|XADD k 5-* a 3|XADD k * a 1"},
 	} {
 		st, err := c.KeyStatements(x.e)
 		if got := strings.Join(st, "|"); err != nil || got != x.want {
@@ -237,6 +267,13 @@ func TestPlan(t *testing.T) {
 		{Key: "k", Type: "stream", Ops: []db.KeyOp{{Old: db.Row{"1-0", "{}"}, New: db.Row{"1-0", `{"a":1}`}}}},
 		{Key: "k", Type: "stream", Ops: []db.KeyOp{{New: db.Row{nil, `[1]`}}}},
 		{Key: "k", Type: "hash", Ops: []db.KeyOp{{New: db.Row{nil, "v"}}}},
+		// two changes ending in the same place
+		{Key: "k", Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"a", "A"}, New: db.Row{"c", "A"}}, {Old: db.Row{"b", "B"}, New: db.Row{"c", "B"}}}},
+		{Key: "k", Type: "zset", Ops: []db.KeyOp{{New: db.Row{"a", 1}}, {New: db.Row{"a", 2}}}},
+		{Key: "k", Type: "stream", Ops: []db.KeyOp{{New: db.Row{"5-1", `{"a":1}`}}, {New: db.Row{"5-1", `{"a":1}`}}}},
+		{Key: "k", Type: "stream", Ops: []db.KeyOp{{New: db.Row{"x-1", `{"a":1}`}}}},
+		{Key: "k", Type: "stream", Create: true, Ops: []db.KeyOp{{New: db.Row{"0-0", `{"a":1}`}}}},
+		{Key: "k", Type: "TSDB-TYPE", Ops: []db.KeyOp{{New: db.Row{nil, 1}}, {New: db.Row{nil, 2}}}},
 	} {
 		if st, err := c.KeyStatements(e); err == nil {
 			t.Errorf("%+v accepted: %q", e, st)

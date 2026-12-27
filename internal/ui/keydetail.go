@@ -43,6 +43,8 @@ type keyDetail struct {
 	panel   bool // the value panel is open beside the elements
 	filter  widget.Editor
 	loading bool
+	reload  bool   // the rows shown are about to be replaced
+	used    string // filter of the rows shown
 	saving  bool
 	gen     int
 	err     error
@@ -66,7 +68,9 @@ func newKeyDetail(t *KeysTab) *keyDetail {
 	d.grid.OnContextMenu = d.menu
 	d.grid.OnActivate = func(int, int) { d.value.open = true }
 	d.grid.OnNearEnd = func() {
-		if d.cursor != "" && !d.loading && d.err == nil {
+		// inserted rows follow the read ones: more of these would move the
+		// rows being written under the selection and the open editors
+		if d.cursor != "" && !d.loading && d.err == nil && !d.writing() {
 			d.read(true)
 		}
 	}
@@ -127,12 +131,12 @@ func (d *keyDetail) leave(then func()) {
 
 func (d *keyDetail) close() {
 	d.gen++
-	d.key, d.opened, d.create, d.data, d.err, d.loading = "", false, false, nil, nil, false
+	d.key, d.opened, d.create, d.data, d.err, d.loading, d.reload = "", false, false, nil, nil, false, false
 }
 
 func (d *keyDetail) disconnected() {
 	d.gen++
-	d.loading = false
+	d.loading, d.reload = false, false
 }
 
 func (d *keyDetail) open(key string) {
@@ -148,17 +152,37 @@ func (d *keyDetail) open(key string) {
 // read loads the first page of the key, or the next one.
 func (d *keyDetail) read(more bool) {
 	a, kb := d.a, d.t.kb()
-	if kb == nil {
-		return
-	}
 	d.gen++
 	gen := d.gen
-	d.loading, d.err = true, nil
+	d.loading, d.reload, d.err = true, !more, nil
+	if kb == nil {
+		if more {
+			d.loading = false
+			return
+		}
+		a.connectOr(d.t.connID, func(*connState) {
+			if gen != d.gen {
+				return
+			}
+			if d.t.kb() == nil {
+				d.loading, d.reload, d.err = false, false, db.ErrNotSupported
+				return
+			}
+			d.read(false)
+		}, func(err error) {
+			if gen == d.gen {
+				d.loading, d.reload, d.err = false, false, err
+			}
+		})
+		return
+	}
 	cursor := ""
 	if more {
 		cursor = d.cursor
+	} else {
+		d.used = d.filter.Text()
 	}
-	schema, key, filter := d.t.schema, d.key, d.filter.Text()
+	schema, key, filter := d.t.schema, d.key, d.used
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
@@ -171,7 +195,15 @@ func (d *keyDetail) read(more bool) {
 			if gen != d.gen {
 				return
 			}
-			d.loading = false
+			d.loading, d.reload = false, false
+			if more && d.writing() {
+				return // read again later: the cursor didn't move
+			}
+			if err != nil && more { // the rows shown and their changes stay
+				d.cursor = ""
+				a.flash("The next elements can't be read: "+db.AsError(err).Error()+" (refresh to try again)", true)
+				return
+			}
 			if errors.Is(err, db.ErrKeyNotFound) {
 				d.t.removed(key)
 				d.data, d.err = nil, errors.New("this key no longer exists (deleted or expired)")
@@ -247,6 +279,17 @@ func (d *keyDetail) newKey(prefix string) {
 	}
 }
 
+// writing reports whether rows can't move: some are being written.
+func (d *keyDetail) writing() bool {
+	return len(d.data.inserted) > 0 || d.grid.editing || d.value.pendingEdit()
+}
+
+// written reports whether the new key has some content already.
+func (d *keyDetail) written() bool {
+	return d.data != nil && (len(d.data.inserted) > 1 || slices.ContainsFunc(d.data.insSet, func(m map[int]bool) bool { return len(m) > 0 }) ||
+		d.grid.editChanged() || d.value.pendingEdit())
+}
+
 // setType changes the type of the new key.
 func (d *keyDetail) setType(ty db.KeyType) {
 	d.typ, d.info = ty, db.KeyInfo{Type: ty.Name, TTL: db.NoTTL, Size: -1}
@@ -264,7 +307,7 @@ func (d *keyDetail) setType(ty db.KeyType) {
 }
 
 func (d *keyDetail) editable(r, c int) bool {
-	if d.data == nil || d.saving || d.cut || d.a.connReadOnly(d.t.connID) || r < 0 || r >= d.data.Rows() || c < 0 || c >= len(d.data.rs.cols) {
+	if d.data == nil || d.saving || d.reload || d.cut || d.a.connReadOnly(d.t.connID) || r < 0 || r >= d.data.Rows() || c < 0 || c >= len(d.data.rs.cols) {
 		return false
 	}
 	switch d.data.RowState(r) {
@@ -322,7 +365,7 @@ func (d *keyDetail) revert() {
 }
 
 func (d *keyDetail) addRow() {
-	if d.data == nil || d.saving || !d.typ.Insert || !d.a.allowMutation(d.t.connID, "Adding elements") || !d.flush() {
+	if d.data == nil || d.saving || d.reload || !d.typ.Insert || !d.a.allowMutation(d.t.connID, "Adding elements") || !d.flush() {
 		return
 	}
 	d.data.inserted = append(d.data.inserted, make(db.Row, len(d.data.rs.cols)))
@@ -335,7 +378,7 @@ func (d *keyDetail) addRow() {
 }
 
 func (d *keyDetail) deleteRows(rows []int) {
-	if d.data == nil || d.saving || !d.typ.Delete && !d.create || !d.a.allowMutation(d.t.connID, "Deleting elements") || !d.flush() {
+	if d.data == nil || d.saving || d.reload || !d.typ.Delete && !d.create || !d.a.allowMutation(d.t.connID, "Deleting elements") || !d.flush() {
 		return
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(rows)))
@@ -397,7 +440,7 @@ func (d *keyDetail) check(ops []db.KeyOp) error {
 
 // save reviews and applies the pending changes.
 func (d *keyDetail) save() {
-	if d.data == nil || d.saving || !d.flush() {
+	if d.data == nil || d.saving || d.reload || !d.flush() {
 		return
 	}
 	if !d.create && d.data.pending() == 0 {
@@ -431,7 +474,11 @@ func (d *keyDetail) save() {
 // review shows the commands of an edit, then applies it.
 func (d *keyDetail) review(title string, e db.KeyEdit, done func()) {
 	a, kb := d.a, d.t.kb()
-	if kb == nil || !a.allowMutation(d.t.connID, title) {
+	if kb == nil {
+		a.flash("Not connected: refresh to connect again (the changes stay)", true)
+		return
+	}
+	if !a.allowMutation(d.t.connID, title) {
 		return
 	}
 	e.DB = d.t.schema
@@ -449,6 +496,13 @@ func (d *keyDetail) review(title string, e db.KeyEdit, done func()) {
 			err := kb.ApplyKeyEdit(ctx, e)
 			a.post(func() {
 				d.saving = false
+				if errors.Is(err, db.ErrKeyPartial) {
+					// saving again would repeat what was applied
+					a.flash(title+": "+err.Error(), true)
+					a.pushOverlay(newErrorDialog(a, "Partly saved", err.Error()+"\n\nThe key was read again: check it before going on."))
+					done()
+					return
+				}
 				if err != nil {
 					a.flash(title+" failed: "+err.Error(), true)
 					a.pushOverlay(newErrorDialog(a, "Not saved", err.Error()))
@@ -753,6 +807,12 @@ func (d *keyDetail) layoutNew(gtx C) D {
 			sel = i
 		}
 		if d.typeBtns[i].Clicked(gtx) && ty.Name != d.typ.Name {
+			if d.written() {
+				c := newConfirm(d.a, "Change the type?", "What you wrote in the new key is discarded.", true, func(bool) { d.setType(ty) })
+				c.okLabel = "Change"
+				d.a.overlay = c
+				continue
+			}
 			d.setType(ty)
 			sel = i
 		}

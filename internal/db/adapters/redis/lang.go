@@ -36,6 +36,7 @@ type cmdDoc struct {
 var (
 	_ db.Language     = (*language)(nil)
 	_ db.ArgCompleter = (*language)(nil)
+	_ db.CostlyReads  = (*language)(nil)
 )
 
 // Language returns the console language (it needs no connection).
@@ -80,6 +81,14 @@ func (l *language) Classify(stmt string) db.StmtKind {
 		return db.StmtWrite // never sent, but be conservative
 	}
 	return l.classify(args)
+}
+
+// CostlyRead: the server does nothing else while KEYS runs.
+func (*language) CostlyRead(stmt string) string {
+	if args, err := argValues(stmt); err == nil && cmdName(args) == "keys" {
+		return "KEYS blocks the server while it looks at every key: SCAN doesn't"
+	}
+	return ""
 }
 
 func (*language) CompletionContext(stmt string, caret int) db.CompletionContext {
@@ -162,6 +171,9 @@ func (*language) ColumnNames(stmt string) []string {
 		out = append(out, "password") // whole commands of the applications
 	case strings.HasPrefix(n, "eval"), strings.HasPrefix(n, "fcall"), n == "hvals", n == "dump", n == "json.resp", n == "sort_ro", n == "sort":
 		out = append(out, "password") // values without the names of their fields
+	case n == "xinfo|stream", n == "ft.get", n == "ft.mget", n == "ft.hybrid", n == "ft.profile", strings.HasPrefix(n, "ft.cursor"), n == "phscan",
+		n == "ft.search" && hasArg(args[1:], "WITHSCORES", "WITHPAYLOADS", "WITHSORTKEYS"), n == "ft.aggregate" && hasArg(args[1:], "WITHCURSOR"):
+		out = append(out, "password") // fields and values inside nested lists
 	}
 	return out
 }

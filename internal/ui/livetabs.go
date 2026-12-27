@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -201,6 +202,7 @@ type MonitorTab struct {
 	prev    *db.ServerStats
 	prevAt  time.Time
 	at      time.Time
+	tried   time.Time // last refresh, failed ones too
 	rates   map[string]float64
 	ops     []db.Operation
 	err     error
@@ -260,7 +262,7 @@ func (t *MonitorTab) refresh() {
 	if tools == nil || t.loading {
 		return
 	}
-	t.loading = true
+	t.loading, t.tried = true, time.Now()
 	idle := t.idle
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -287,6 +289,11 @@ func (t *MonitorTab) refresh() {
 				}
 			}
 			sort.Slice(ops, func(i, j int) bool { return ops[i].Seconds > ops[j].Seconds })
+			// the selection follows its operation, not its row
+			id, sel := "", t.grid.sel
+			if s, ok := t.grid.Selection(); ok && s.r1 < len(t.ops) {
+				id = t.ops[s.r1].ID
+			}
 			t.ops = ops
 			m := &sliceModel{cols: textCols("opid", "op", "namespace", "seconds", "client", "description", "command")}
 			if _, reports := t.reports(); len(reports) > 0 { // clients, not operations
@@ -297,6 +304,14 @@ func (t *MonitorTab) refresh() {
 				m.rows = append(m.rows, []any{o.ID, o.Op, o.NS, o.Seconds, o.Client, o.Desc, o.Command})
 			}
 			t.grid.SetModel(m)
+			if id != "" {
+				if i := slices.IndexFunc(ops, func(o db.Operation) bool { return o.ID == id }); i >= 0 {
+					sel.r0, sel.r1 = i, i
+					t.grid.sel, t.grid.hasSel = sel, true
+				} else {
+					t.grid.hasSel = false
+				}
+			}
 		})
 	}()
 }
@@ -355,7 +370,7 @@ func (t *MonitorTab) kill() {
 	}
 	op := t.ops[sel.r1]
 	if k, ok := db.As[db.OperationKiller](a.connState(t.connID).conn); ok {
-		a.reviewRun(t.connID, "Kill "+op.ID, k.KillStatement(op.ID), "", t.refresh)
+		a.reviewRun(t.connID, strings.TrimSpace("Kill "+op.Client+" "+op.Desc), k.KillStatement(op.ID), "", t.refresh)
 		return
 	}
 	dl, ok := a.connState(t.connID).docLanguage()
@@ -430,7 +445,7 @@ func (t *MonitorTab) Layout(gtx C) D {
 	if t.killBtn.Clicked(gtx) {
 		t.kill()
 	}
-	if !t.paused && !t.loading && gtx.Now.Sub(t.at) > 2*time.Second {
+	if !t.paused && !t.loading && gtx.Now.Sub(t.tried) > 2*time.Second {
 		t.refresh()
 	}
 	if !t.paused {

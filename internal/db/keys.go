@@ -14,6 +14,10 @@ import (
 // changed meanwhile: nothing was written.
 var ErrKeyConflict = errors.New("the key was changed by another client since it was read: nothing was written (reload it)")
 
+// ErrKeyPartial is returned when a command failed after others of the same
+// edit were applied, on servers that can't undo them: read the key again.
+var ErrKeyPartial = errors.New("the edit was only partly applied")
+
 // ErrKeyNotFound is returned for a key that is gone.
 var ErrKeyNotFound = errors.New("the key no longer exists")
 
@@ -77,7 +81,8 @@ type KeyContent struct {
 // when it changed meanwhile.
 type KeyOp struct{ Old, New Row }
 
-// KeyEdit is a change of one key, applied atomically.
+// KeyEdit is a change of one key, applied atomically (or refused with
+// nothing written, except for ErrKeyPartial).
 type KeyEdit struct {
 	DB, Key, Type string
 	Create        bool // the key must not exist

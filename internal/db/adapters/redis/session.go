@@ -19,16 +19,18 @@ type session struct {
 	c        *conn
 	database int
 
-	mx       sync.Mutex // guards cl, track, running, multi (Cancel, TxActive)
-	cl       redis.UniversalClient
-	sticky   *redis.Conn // standalone and sentinel
-	track    *tracker
-	running  bool
-	multi    bool
-	used     time.Time
-	queued   []string // commands of the open MULTI
-	readOnly bool
-	closed   bool
+	mx        sync.Mutex // guards cl, track, running, multi (Cancel, TxActive)
+	cl        redis.UniversalClient
+	sticky    *redis.Conn // standalone and sentinel
+	track     *tracker
+	running   bool
+	multi     bool
+	used      time.Time
+	queued    []string // commands of the open MULTI
+	watching  bool     // keys are watched
+	unwatched bool     // they were, on a connection that is gone
+	readOnly  bool
+	closed    bool
 }
 
 var _ db.Session = (*session)(nil)
@@ -57,7 +59,8 @@ func (s *session) drop() {
 	}
 	s.cl.Close()
 	s.cl, s.sticky = nil, nil
-	s.multi, s.queued = false, nil
+	s.unwatched = s.unwatched || s.watching
+	s.multi, s.queued, s.watching = false, nil, false
 }
 
 func (s *session) process(ctx context.Context, cmd *redis.Cmd) error {
@@ -187,6 +190,20 @@ func (s *session) do(ctx context.Context, args []string) (any, error) {
 			s.mx.Unlock()
 		}
 	}
+	if name := strings.ToLower(args[0]); name == "multi" || name == "watch" {
+		// without this error EXEC would run whatever changed in between
+		s.mx.Lock()
+		lost := s.unwatched
+		s.unwatched = false
+		if lost {
+			s.running, s.used = false, time.Now()
+		}
+		s.mx.Unlock()
+		if lost {
+			return nil, &db.Error{Msg: "the connection was reopened: the keys watched before are not watched any more",
+				Hint: "Nothing was run. Start again from WATCH, reading the keys after it."}
+		}
+	}
 	// a blocked read doesn't see the context: its socket is closed
 	stop := context.AfterFunc(ctx, track.closeAll)
 	cmd := redis.NewCmd(ctx, anys(args)...)
@@ -254,8 +271,27 @@ func (s *session) Execute(ctx context.Context, stmt string, _ ...any) (db.Result
 	queued := s.queued
 	switch {
 	case name == "exec" || name == "discard":
+		if s.multi || err == nil {
+			s.watching = false
+		}
 		s.multi, s.queued = false, nil
+		if l, ok := v.([]any); ok && err == nil && name == "exec" {
+			for i, e := range l {
+				if _, failed := e.(error); failed || i >= len(queued) {
+					continue
+				}
+				if a, _ := argValues(queued[i]); cmdName(a) == "select" && len(a) == 2 {
+					if n, e := dbIndex(a[1]); e == nil {
+						s.database = n
+					}
+				}
+			}
+		}
+	case name == "unwatch" && err == nil && !s.multi:
+		s.watching, s.unwatched = false, false
 	case err != nil:
+	case name == "watch" && !s.multi:
+		s.watching = true
 	case name == "multi":
 		s.multi, s.queued = true, nil
 	case s.multi && v == "QUEUED":

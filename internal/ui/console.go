@@ -516,6 +516,16 @@ func (t *ConsoleTab) run(all bool) {
 		a.overlay = c
 		return
 	}
+	if a.connProtected(t.connID) {
+		for _, s := range stmts {
+			if why := db.CostlyRead(lang, s.Text); why != "" {
+				c := newConfirm(a, "Run on production", why+".\n\n"+preview(stmts), true, func(bool) { exec() })
+				c.okLabel = "Run"
+				a.overlay = c
+				return
+			}
+		}
+	}
 	exec()
 }
 

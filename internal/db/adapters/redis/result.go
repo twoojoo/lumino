@@ -207,6 +207,7 @@ func entries(first []db.Column, prefix db.Row, l []any, r *result, idx map[strin
 			row = append(row, nil)
 		}
 		fields, _ := kv[1].([]any)
+		again := map[int][]any{} // values of the fields repeated in the entry
 		for i := 0; i+1 < len(fields); i += 2 {
 			n := str(fields[i])
 			c, ok := idx[n]
@@ -216,7 +217,10 @@ func entries(first []db.Column, prefix db.Row, l []any, r *result, idx map[strin
 				r.cols = append(r.cols, textCol(n))
 				row = append(row, nil)
 			}
-			row[c] = cell(fields[i+1])
+			again[c] = append(again[c], fields[i+1])
+			if row[c] = cell(fields[i+1]); len(again[c]) > 1 {
+				row[c] = toJSON(again[c])
+			}
 		}
 		r.rows = append(r.rows, row)
 	}
@@ -289,9 +293,7 @@ func clientRows(s string) *result {
 func shape(name string, args []string, v any, kind db.StmtKind) *result {
 	if s, ok := v.(string); ok {
 		switch {
-		case s == "OK" && kind != db.StmtRead, s == "QUEUED" && kind != db.StmtRead:
-			return &result{affected: -1, msgs: []string{s}}
-		case s == "QUEUED" && name != "get":
+		case s == "OK" && kind != db.StmtRead && !returnsValue[name] && !(name == "set" && hasArg(args[min(3, len(args)):], "GET")):
 			return &result{affected: -1, msgs: []string{s}}
 		case name == "info":
 			return infoRows(s)
@@ -468,7 +470,11 @@ func searchRows(args []string, l []any) (*result, bool) {
 	if hasArg(args[1:], "WITHSCORES", "WITHPAYLOADS", "WITHSORTKEYS") {
 		return nil, false
 	}
-	if hasArg(args[1:], "NOCONTENT") {
+	bare := hasArg(args[1:], "NOCONTENT")
+	for i := 3; i+1 < len(args); i++ {
+		bare = bare || strings.EqualFold(args[i], "RETURN") && args[i+1] == "0"
+	}
+	if bare {
 		for _, k := range l[1:] {
 			r.rows = append(r.rows, db.Row{cell(k)})
 		}

@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -257,12 +258,33 @@ func RunKeys(t *testing.T, tg KeyTarget) {
 		if r := Cmd(t, s, "EXISTS m:2"); one(r) != "0" || a.TxActive() {
 			t.Fatal("discarded command run")
 		}
+		// a database selected by a transaction is followed
+		Cmd(t, a, "MULTI\nSELECT 4\nEXEC")
+		if n, _ := a.CurrentSchema(ctx); n != "db4" {
+			t.Fatalf("database after EXEC: %s", n)
+		}
+		if err := a.SetCurrentSchema(ctx, "db3"); err != nil {
+			t.Fatal(err)
+		}
+		Cmd(t, a, "SET m:3 here")
+		if k := scanAll(t, kb, "db3", db.KeyQuery{Pattern: "m:3"}, 100); len(k) != 1 {
+			t.Fatal("written in another database")
+		}
 		Cmd(t, a, "WATCH m:1")
 		Cmd(t, s, "SET m:1 other")
 		Cmd(t, a, "MULTI\nSET m:1 mine")
 		if _, _, err := Query(ctx, a, "EXEC"); err == nil {
 			t.Fatal("watched key changed: EXEC should fail")
 		}
+		// keys watched on a lost connection aren't watched any more
+		id := one(Cmd(t, a, "CLIENT ID"))
+		Cmd(t, a, "WATCH m:1")
+		Cmd(t, s, "CLIENT KILL ID "+id)
+		_, _, _ = Query(ctx, a, "PING") // finds out
+		if _, _, err := Query(ctx, a, "MULTI"); err == nil || a.TxActive() {
+			t.Fatal("MULTI ran without the watched keys")
+		}
+		Cmd(t, a, "WATCH m:1\nMULTI\nSET m:1 again\nEXEC")
 	})
 
 	t.Run("cancel", func(t *testing.T) {
@@ -436,6 +458,20 @@ func RunKeys(t *testing.T, tg KeyTarget) {
 					t.Fatalf("field TTL kept: %v", r)
 				}
 			}
+			// the expiration given back is the one of now, exact, whatever
+			// the row said when it was read
+			for _, field := range []string{"p", "q"} {
+				Cmd(t, s, "HSET e:hash p 1\nHPEXPIRE e:hash 97199000 FIELDS 1 p")
+				edit(t, db.KeyEdit{Key: k, Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"p", "1", "26h"}, New: db.Row{field, "2", "26h"}}}})
+				if ms, _ := strconv.Atoi(one(Cmd(t, s, "HPTTL e:hash FIELDS 1 "+field))); ms < 97100000 || ms > 97199000 {
+					t.Fatalf("%s: %d ms left", field, ms)
+				}
+			}
+			Cmd(t, s, "HPERSIST e:hash FIELDS 1 q") // by someone else
+			edit(t, db.KeyEdit{Key: k, Type: "hash", Ops: []db.KeyOp{{Old: db.Row{"q", "2", "26h"}, New: db.Row{"q", "3", "26h"}}}})
+			if ms := one(Cmd(t, s, "HPTTL e:hash FIELDS 1 q")); ms != "-1" {
+				t.Fatalf("expiration back: %s", ms)
+			}
 		} else if tg.Product == "Redis" {
 			t.Fatal("no field TTL")
 		}
@@ -525,6 +561,39 @@ func RunKeys(t *testing.T, tg KeyTarget) {
 		edit(t, db.KeyEdit{Key: "e:z", Type: "zset", Ops: []db.KeyOp{{Old: db.Row{"a", 10.0}}, {Old: db.Row{"B", 2.0}}}})
 		if r := Cmd(t, s, "EXISTS e:z"); one(r) != "0" {
 			t.Fatal("still there")
+		}
+	})
+
+	t.Run("expiration kept", func(t *testing.T) {
+		for typ, x := range map[string]struct {
+			create string
+			ops    []db.KeyOp
+		}{
+			"hash":   {"HSET e:keep a 1", []db.KeyOp{{Old: db.Row{"a", "1"}, New: db.Row{"b", "1"}}}},
+			"set":    {"SADD e:keep a", []db.KeyOp{{Old: db.Row{"a"}, New: db.Row{"b"}}}},
+			"zset":   {"ZADD e:keep 1 a", []db.KeyOp{{Old: db.Row{"a", 1.0}, New: db.Row{"b", 1.0}}}},
+			"list":   {"RPUSH e:keep a b", []db.KeyOp{{Old: db.Row{int64(0), "a"}}, {Old: db.Row{int64(1), "b"}}, {New: db.Row{nil, "c"}}}},
+			"string": {"SET e:keep a", []db.KeyOp{{Old: db.Row{"a"}, New: db.Row{"b"}}}},
+		} {
+			Cmd(t, s, "DEL e:keep\n"+x.create+"\nPEXPIRE e:keep 500000")
+			edit(t, db.KeyEdit{Key: "e:keep", Type: typ, Ops: x.ops})
+			if ms, _ := strconv.Atoi(one(Cmd(t, s, "PTTL e:keep"))); ms < 400000 {
+				t.Errorf("%s: the key lost its expiration (%d)", typ, ms)
+			}
+		}
+		if slices.ContainsFunc(kb.KeyTypes(), func(k db.KeyType) bool { return k.Name == "ReJSON-RL" }) {
+			for _, ttl := range []int{500000, 0} {
+				Cmd(t, s, "DEL e:keep\nJSON.SET e:keep $ 1")
+				if ttl > 0 {
+					Cmd(t, s, fmt.Sprintf("PEXPIRE e:keep %d", ttl))
+				}
+				edit(t, db.KeyEdit{Key: "e:keep", Type: "ReJSON-RL", Ops: []db.KeyOp{{Old: read(t, "e:keep").Rows[0], New: db.Row{"2"}}}})
+				if ms, _ := strconv.Atoi(one(Cmd(t, s, "PTTL e:keep"))); ms < ttl-100000 || ttl == 0 && ms != -1 {
+					t.Errorf("JSON: expiration %d after %d", ms, ttl)
+				}
+			}
+		} else if tg.Product == "Dragonfly" {
+			t.Error("no JSON")
 		}
 	})
 
@@ -619,6 +688,15 @@ func runStream(t *testing.T, ctx context.Context, conn db.Conn, s db.Session, tg
 		t.Fatal("bad position accepted")
 	}
 
+	// an id that can't be added: nothing is written
+	kb, _ := db.As[db.KeyBrowser](conn)
+	if err := kb.ApplyKeyEdit(ctx, db.KeyEdit{DB: tg.Schema, Key: k, Type: "stream", Ops: []db.KeyOp{{New: db.Row{nil, `{"a":1}`}}, {New: db.Row{"1-1", `{"a":1}`}}}}); err == nil || errors.Is(err, db.ErrKeyPartial) {
+		t.Fatalf("old id: %v", err)
+	}
+	if r := Cmd(t, s, "XLEN "+k); one(r) != "10" {
+		t.Fatalf("partly written: %v", r)
+	}
+
 	fctx, stop := context.WithCancel(ctx)
 	defer stop()
 	ready, got, done := make(chan bool, 1), make(chan db.Message, 10), make(chan error, 1)
@@ -670,7 +748,6 @@ func runStream(t *testing.T, ctx context.Context, conn db.Conn, s db.Session, tg
 	if cs, _ = ml.LogConsumers(ctx, tg.Schema, k); len(cs) != 0 {
 		t.Fatal(cs)
 	}
-	kb, _ := db.As[db.KeyBrowser](conn)
 	kc, err := kb.ReadKey(ctx, tg.Schema, k, "", "", 3)
 	if err != nil || len(kc.Rows) != 3 || kc.Cursor == "" {
 		t.Fatal(kc, err)
@@ -814,6 +891,11 @@ func runModules(t *testing.T, ctx context.Context, conn db.Conn, s db.Session, t
 	if v := read(t, "mod:json").Rows[0][0]; v != `{"a":3}` {
 		t.Fatal(v)
 	}
+	Cmd(t, s, "PEXPIRE mod:json 500000")
+	edit(t, db.KeyEdit{Key: "mod:json", Type: "ReJSON-RL", Ops: []db.KeyOp{{Old: db.Row{`{"a":3}`}, New: db.Row{`{"a": 4}`}}}})
+	if ms, _ := strconv.Atoi(one(Cmd(t, s, "PTTL mod:json"))); ms < 400000 {
+		t.Fatalf("JSON: the key lost its expiration (%d)", ms)
+	}
 	if _, err := kb.KeyStatements(db.KeyEdit{Key: "x", Type: "ReJSON-RL", Create: true, Ops: []db.KeyOp{{New: db.Row{"{"}}}}); err == nil {
 		t.Fatal("bad JSON accepted")
 	}
@@ -826,6 +908,14 @@ func runModules(t *testing.T, ctx context.Context, conn db.Conn, s db.Session, t
 	edit(t, db.KeyEdit{Key: "mod:ts", Type: "TSDB-TYPE", Ops: []db.KeyOp{{Old: kc.Rows[2], New: db.Row{kc.Rows[2][0], 7.0}}, {Old: kc.Rows[1]}}})
 	if kc = read(t, "mod:ts"); len(kc.Rows) != 2 || kc.Rows[1][1] != 7.0 {
 		t.Fatalf("%+v", kc)
+	}
+	if err := kb.ApplyKeyEdit(ctx, db.KeyEdit{DB: tg.Schema, Key: "mod:ts", Type: "TSDB-TYPE", Ops: []db.KeyOp{{New: db.Row{at.Add(time.Hour), 1}}, {New: db.Row{at, 1}}}}); err == nil || errors.Is(err, db.ErrKeyPartial) {
+		t.Fatalf("sample already there: %v", err)
+	}
+	// a command failing in EXEC doesn't undo the others: it is told
+	Cmd(t, s, "TS.CREATE mod:ret RETENTION 1000\nTS.ADD mod:ret 1700000000000 1")
+	if err := kb.ApplyKeyEdit(ctx, db.KeyEdit{DB: tg.Schema, Key: "mod:ret", Type: "TSDB-TYPE", Ops: []db.KeyOp{{New: db.Row{at.Add(time.Second), 1}}, {New: db.Row{at.Add(-time.Hour), 1}}}}); !errors.Is(err, db.ErrKeyPartial) {
+		t.Fatalf("partly applied: %v", err)
 	}
 	Cmd(t, s, "BF.ADD mod:bf a\nCF.ADD mod:cf a\nCMS.INITBYDIM mod:cms 100 5\nTOPK.RESERVE mod:topk 5\nTDIGEST.CREATE mod:td\nVADD mod:v VALUES 3 1 2 3 el")
 	for _, k := range []string{"mod:bf", "mod:cf", "mod:cms", "mod:topk", "mod:td", "mod:v"} {

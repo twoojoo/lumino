@@ -885,6 +885,7 @@ type LiveTab struct {
 	cancel     context.CancelFunc
 	open       bool
 	paused     bool
+	disposed   bool // the tab was closed
 	skipped    int
 	err        error
 	subject    widget.Editor // publish
@@ -930,7 +931,7 @@ func (t *LiveTab) Focused(gtx C) bool {
 func (t *LiveTab) Dirty() string         { return "" }
 func (t *LiveTab) State() prefs.TabState { return prefs.TabState{} }
 func (t *LiveTab) Disconnected()         { t.stop() }
-func (t *LiveTab) Dispose()              { t.stop() }
+func (t *LiveTab) Dispose()              { t.disposed = true; t.stop() }
 func (t *LiveTab) stopTab()              { t.stop() }
 func (t *LiveTab) StatusInfo() string {
 	return fmt.Sprintf("%d message(s) received", len(t.list.msgs)+t.list.dropped)
@@ -947,6 +948,9 @@ func (t *LiveTab) stop() {
 func (t *LiveTab) start(subjects string) {
 	a := t.a
 	t.stop()
+	if t.disposed {
+		return
+	}
 	if t.subjects.Text() != subjects {
 		t.subjects.SetText(subjects)
 	}
@@ -1047,6 +1051,9 @@ func (t *LiveTab) pickChannel() {
 		defer cancel()
 		cs, err := lm.Channels(ctx)
 		a.post(func() {
+			if t.disposed {
+				return
+			}
 			if err != nil {
 				a.flash("Channels: "+err.Error(), true)
 				return
@@ -1061,7 +1068,7 @@ func (t *LiveTab) pickChannel() {
 			}
 			p := newPicker(a, "Channels with subscribers", items, false, nil)
 			p.onPickIndex = func(i int) { t.start(cs[i].Name) }
-			a.overlay = p
+			a.pushOverlay(p)
 		})
 	}()
 }

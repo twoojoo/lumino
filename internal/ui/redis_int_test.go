@@ -573,6 +573,14 @@ func TestUIRedisProtected(t *testing.T) {
 	h.shot("redis-31-protected")
 	h.want("EXISTS k", "1")
 	a.overlay = nil
+	// a read, but one that blocks the server
+	a.newConsole(h.id, h.schema, "KEYS *")
+	h.frame()
+	h.console().run(false)
+	if cf, ok := a.overlay.(*Confirm); !ok || cf.typeName != "" {
+		t.Fatalf("KEYS on a protected connection must be confirmed: %T", a.overlay)
+	}
+	a.overlay = nil
 	kt := a.openKeys(h.id, h.schema, "")
 	h.waitFor("keys", func() bool { return kt.finished })
 	kt.deleteKeys([]string{"k"}, "this key")

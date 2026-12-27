@@ -85,6 +85,8 @@ type KeysTab struct {
 	all      bool // the scan goes on to the end
 	started  bool
 	cancel   context.CancelFunc
+	finding  context.CancelFunc // deletePrefix
+	findGen  int
 	gen      int
 	err      error
 	connGen  int
@@ -172,12 +174,25 @@ func (t *KeysTab) State() prefs.TabState {
 }
 func (t *KeysTab) Disconnected() {
 	t.stop()
+	t.stopFinding()
 	t.detail.disconnected()
 }
 func (t *KeysTab) Dispose()    { t.Disconnected() }
 func (t *KeysTab) refreshTab() { t.search(t.pattern.Text()) }
 func (t *KeysTab) saveTab()    { t.detail.save() }
+func (t *KeysTab) stopFinding() {
+	t.findGen++
+	if t.finding != nil {
+		t.finding()
+		t.finding = nil
+	}
+}
 func (t *KeysTab) stopTab() {
+	if t.finding != nil {
+		t.stopFinding()
+		t.a.flash("Stopped: nothing was deleted", false)
+		return
+	}
 	if t.scanning {
 		t.stop()
 		t.a.flash("Scan stopped", false)
@@ -563,7 +578,7 @@ func (t *KeysTab) deleteKeys(keys []string, what string) {
 	if a.connProtected(t.connID) {
 		c.typeName, c.prodCtx = a.connState(t.connID).name(), a.connState(t.connID).name()
 	}
-	a.overlay = c
+	a.pushOverlay(c) // it may come from a scan, over another dialog
 }
 
 // deletePrefix finds every key below a prefix (listed or not), then asks.
@@ -572,16 +587,24 @@ func (t *KeysTab) deletePrefix(prefix string) {
 	if kb == nil || !a.allowMutation(t.connID, "Deleting keys") {
 		return
 	}
-	a.flash("Looking for the keys under "+kb.DisplayKey(prefix)+"…", false)
+	t.stopFinding()
+	gen := t.findGen
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	t.finding = cancel
+	a.flash("Looking for the keys under "+kb.DisplayKey(prefix)+"… (Esc stops)", false)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		found := map[string]bool{}
 		cursor := ""
 		for {
 			p, err := kb.ScanKeys(ctx, t.schema, db.KeyQuery{Pattern: kb.PrefixPattern(prefix)}, cursor, 1000)
 			if err != nil {
-				a.post(func() { a.flash("Delete: "+err.Error(), true) })
+				a.post(func() {
+					if gen == t.findGen {
+						t.finding = nil
+						a.flash("Delete: "+err.Error(), true)
+					}
+				})
 				return
 			}
 			for _, k := range p.Keys {
@@ -594,7 +617,9 @@ func (t *KeysTab) deletePrefix(prefix string) {
 			}
 			n := len(found)
 			a.post(func() {
-				a.flash(fmt.Sprintf("Looking for the keys under %s: %d found…", kb.DisplayKey(prefix), n), false)
+				if gen == t.findGen {
+					a.flash(fmt.Sprintf("Looking for the keys under %s: %d found… (Esc stops)", kb.DisplayKey(prefix), n), false)
+				}
 			})
 		}
 		keys := make([]string, 0, len(found))
@@ -603,6 +628,10 @@ func (t *KeysTab) deletePrefix(prefix string) {
 		}
 		sort.Strings(keys)
 		a.post(func() {
+			if gen != t.findGen {
+				return // stopped
+			}
+			t.finding = nil
 			if len(keys) == 0 {
 				a.flash("No key left under "+kb.DisplayKey(prefix), false)
 				t.search(t.pattern.Text())

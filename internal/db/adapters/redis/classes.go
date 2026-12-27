@@ -39,7 +39,7 @@ var (
 
 	ddls = set(`config|set config|rewrite acl|setuser acl|setrole acl|load acl|save module|load module|loadex function|load
 		function|restore ft.create ft.alter ft.aliasadd ft.aliasupdate ft.aliasdel ts.create ts.alter ts.createrule
-		ts.deleterule`)
+		ts.deleterule timeseries.clusterset timeseries.refreshcluster search.clusterset search.clusterrefresh`)
 
 	// destructives lose a whole database, an index, a user, the role of a
 	// server…
@@ -127,11 +127,17 @@ func classify(args []string, server map[string]bool) db.StmtKind {
 		return db.StmtTx
 	case ddls[n]:
 		return db.StmtDDL
-	case server[n] && !strings.Contains(n, "debug") && !strings.HasPrefix(n, "_") && !known[n]:
+	case server[n] && !strings.Contains(n, "debug") && !strings.Contains(n, "cluster") && !strings.HasPrefix(n, "_") && !known[n]:
+		// modules flag as readonly the commands changing their cluster too
 		return db.StmtRead
 	}
 	return db.StmtWrite
 }
+
+// returnsValue are the commands that aren't reads and reply with stored or
+// computed values, which can be the text "OK".
+var returnsValue = set(`getdel getex getset lpop rpop spop lmove blmove rpoplpush brpoplpush json.arrpop eval evalsha fcall hget
+	json.numincrby json.nummultby`)
 
 // known are the commands of the tables.
 var known = set(readOnlyCmds, writeCmds, otherCmds)
