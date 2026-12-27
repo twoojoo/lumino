@@ -111,6 +111,8 @@ const (
 	ObjCatalog   ObjectType = "catalog"
 	// ObjCollection is a collection of documents (document databases).
 	ObjCollection ObjectType = "collection"
+	// ObjKeys is a group of keys: a pattern (key-value stores).
+	ObjKeys ObjectType = "keys"
 )
 
 // Plural is the folder title of a type in the navigation tree.
@@ -185,8 +187,9 @@ type Object struct {
 // Schema is a schema (or database, keyspace…) listed by a catalog.
 type Schema struct {
 	Name    string
-	System  bool // pg_catalog, information_schema, sys…
-	Current bool // the session's default schema
+	System  bool   // pg_catalog, information_schema, sys…
+	Current bool   // the session's default schema
+	Extra   string // short detail shown next to the name
 }
 
 // TableColumn is a column of a table definition.
@@ -272,6 +275,10 @@ func (t *TableInfo) Column(name string) (TableColumn, bool) {
 
 // ErrNotSupported is returned for operations a database doesn't offer.
 var ErrNotSupported = errors.New("not supported by this database")
+
+// ErrPasswordRequired is wrapped by Open errors of servers wanting a
+// password when none was given (users without a name): the UI asks for it.
+var ErrPasswordRequired = errors.New("the server wants a password")
 
 // Error is a database error with its optional position in the statement.
 type Error struct {

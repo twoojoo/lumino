@@ -226,6 +226,82 @@ services:
     image: trinodb/trino:484
     ports: ["127.0.0.1:55080:8080"]
 
+  # Redis with its modules (JSON, search, time series, probabilistic types)
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--protected-mode", "no", "--notify-keyspace-events", "KEA"]
+    ports: ["127.0.0.1:55379:6379"]
+    healthcheck: &redis-health
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  valkey:
+    image: valkey/valkey:9-alpine
+    command: ["valkey-server", "--save", "", "--appendonly", "no", "--protected-mode", "no", "--notify-keyspace-events", "KEA"]
+    ports: ["127.0.0.1:55380:6379"]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  dragonfly:
+    image: docker.dragonflydb.io/dragonflydb/dragonfly:latest
+    command: ["dragonfly", "--logtostderr", "--proactor_threads=2", "--maxmemory=512mb", "--dbfilename="]
+    ports: ["127.0.0.1:55378:6379"]
+    healthcheck: *redis-health
+
+  # TLS with client certificates required, access control
+  # (scripts/dbs/redis-users.acl: lumino / lumino, reader / reader)
+  redis-secure:
+    image: redis:8-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--port", "0", "--tls-port", "6379", "--tls-cert-file", "/certs/server.crt",
+      "--tls-key-file", "/certs/server.key", "--tls-ca-cert-file", "/certs/ca.crt", "--tls-auth-clients", "yes", "--aclfile", "/users.acl"]
+    volumes:
+      - ../../.dev/certs:/certs:ro
+      - ./redis-users.acl:/users.acl:ro
+    ports: ["127.0.0.1:55377:6379"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --tls --cacert /certs/ca.crt --cert /certs/client.crt --key /certs/client.key --user lumino --pass lumino ping | grep -q PONG"]
+      interval: 2s
+      retries: 30
+
+  # three masters and three replicas (55371-55376)
+  redis-cluster:
+    image: redis:8-alpine
+    entrypoint: ["/bin/sh", "/start.sh"]
+    volumes:
+      - ./redis-cluster.sh:/start.sh:ro
+    # 55223: redis-cluster-bastion, which shares this network
+    ports: ["127.0.0.1:55371-55376:55371-55376", "127.0.0.1:55223:2222"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 55376 cluster info | grep -q cluster_state:ok && redis-cli -p 55371 cluster info | grep -q cluster_state:ok"]
+      interval: 2s
+      retries: 60
+
+  # SSH server whose 127.0.0.1 is the one of the cluster nodes
+  redis-cluster-bastion:
+    image: linuxserver/openssh-server:latest
+    network_mode: service:redis-cluster
+    depends_on: [redis-cluster]
+    environment:
+      USER_NAME: lumino
+      USER_PASSWORD: lumino
+      PASSWORD_ACCESS: "true"
+      DOCKER_MODS: linuxserver/mods:openssh-server-ssh-tunnel
+
+  # master 55381, replica 55382, sentinels 55383-55385
+  redis-sentinel:
+    image: redis:8-alpine
+    entrypoint: ["/bin/sh", "/start.sh"]
+    volumes:
+      - ./redis-sentinel.sh:/start.sh:ro
+    ports: ["127.0.0.1:55381-55385:55381-55385"]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -p 55383 -a lumino sentinel master lumino 2>/dev/null | grep -A1 num-other-sentinels | grep -q 2"]
+      interval: 2s
+      retries: 60
+
   # SSH bastion for tunnel tests: user lumino / password lumino, or the
   # key in .dev/ssh/id_ed25519; it reaches the other services by name.
   bastion:

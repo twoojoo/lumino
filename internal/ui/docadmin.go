@@ -25,7 +25,7 @@ func (cs *connState) docTools() db.DocumentTools {
 	if cs.conn == nil {
 		return nil
 	}
-	t, _ := cs.conn.(db.DocumentTools)
+	t, _ := db.As[db.DocumentTools](cs.conn)
 	return t
 }
 

@@ -1,0 +1,3 @@
+user default off
+user lumino on >lumino ~* &* +@all
+user reader on >reader ~app:* resetchannels &app:* +@read +@connection -@dangerous +info

@@ -24,6 +24,9 @@ type tunnelConn struct {
 	t *sshtunnel.Tunnel
 }
 
+// Unwrap gives access to the optional interfaces of the connection (As).
+func (c *tunnelConn) Unwrap() Conn { return c.Conn }
+
 func (c *tunnelConn) Close() error {
 	err := c.Conn.Close()
 	c.t.Close()
@@ -83,11 +86,15 @@ func Open(ctx context.Context, cfg *Config, o OpenOptions) (Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	lh, lp := t.LocalAddr()
-	if c.TLS.ServerName == "" && c.TLS.Mode == "verify-full" {
-		c.TLS.ServerName = host // verify the real name, not 127.0.0.1
+	if td, ok := d.(TunnelDialer); ok && td.DialsTunnel() {
+		c.Dial = t.Dial // every node is reached through the bastion
+	} else {
+		lh, lp := t.LocalAddr()
+		if c.TLS.ServerName == "" && c.TLS.Mode == "verify-full" {
+			c.TLS.ServerName = host // verify the real name, not 127.0.0.1
+		}
+		c.Host, c.Port = lh, lp
 	}
-	c.Host, c.Port = lh, lp
 	// a fresh timeout: the tunnel may have waited for the user to trust the
 	// host key
 	octx, ocancel := context.WithTimeout(context.Background(), ConnectTimeout)
