@@ -13,10 +13,10 @@
 {{/* names, not logos: most vendors don't allow their logo here. Each row
      repeats its list to fill wide windows and make the loop seamless. */}}<section class="names" aria-label="Supported databases">
   <div class="belt">
-    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 0 8}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 0 9}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
     {{end}}</div>
   <div class="belt back">
-    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 8}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
+    {{range $copy := 5}}<ul{{if $copy}} aria-hidden="true"{{end}}>{{range slice $.DBs 9}}<li><a href="{{rel (print "databases/" .Slug "/")}}"{{if $copy}} tabindex="-1"{{end}}>{{.Name}}</a></li>{{end}}</ul>
     {{end}}</div>
   <label class="hold"><input type="checkbox" aria-label="Pause the moving list"></label>
 </section>

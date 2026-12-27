@@ -16,6 +16,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	ttemplate "text/template"
 
@@ -78,6 +79,7 @@ type site struct {
 	base  string
 	pages []*Page
 	dbs   []*DBPage
+	menu  []dbGroup
 }
 
 // data is what templates see.
@@ -94,9 +96,36 @@ type data struct {
 	Showcases []showcase
 	Extras    []extra
 	DBs       []*DBPage
+	Menu      []dbGroup // databases of the header menu
 	Compare   []compareRow
 	DBeaverQA []faq
 	JSONLD    template.HTML
+}
+
+// dbGroup is a column of the Databases menu in the header.
+type dbGroup struct {
+	Name    string
+	Drivers []string
+	DBs     []*DBPage
+}
+
+func menuGroups(dbs []*DBPage) ([]dbGroup, error) {
+	groups := []dbGroup{
+		{Name: "Relational", Drivers: []string{"postgres", "mysql", "mariadb", "sqlite", "sqlserver", "oracle", "firebird"}},
+		{Name: "Distributed SQL and analytics", Drivers: []string{"cockroachdb", "tidb", "clickhouse", "trino"}},
+		{Name: "Document, key-value, wide-column", Drivers: []string{"mongodb", "redis", "valkey", "dragonfly", "cassandra"}},
+	}
+next:
+	for _, d := range dbs {
+		for i := range groups {
+			if slices.Contains(groups[i].Drivers, d.Driver) {
+				groups[i].DBs = append(groups[i].DBs, d)
+				continue next
+			}
+		}
+		return nil, fmt.Errorf("database %s: driver %q is in no group of the menu", d.Slug, d.Driver)
+	}
+	return groups, nil
 }
 
 // Build writes the site into dir, replacing its content.
@@ -149,6 +178,11 @@ func newSite(o Options) (*site, error) {
 		s.dbs = append(s.dbs, p)
 		bySlug[d.Slug] = p
 	}
+	menu, err := menuGroups(s.dbs)
+	if err != nil {
+		return nil, err
+	}
+	s.menu = menu
 	// related pages: same driver family first, then neighbours in the list
 	for i, p := range s.dbs {
 		for _, q := range s.dbs {
@@ -404,5 +438,5 @@ func dims(file string) (template.HTMLAttr, error) {
 
 func (s *site) data(p *Page, ld template.HTML) data {
 	return data{Page: p, Base: s.base, Name: name, Summary: summary, Repo: RepoURL, Releases: releasesURL, Installs: installs(s.base),
-		Features: features, FAQ: homeFAQ, Showcases: showcases, Extras: extras, DBs: s.dbs, Compare: dbeaverRows, DBeaverQA: dbeaverFAQ, JSONLD: ld}
+		Features: features, FAQ: homeFAQ, Showcases: showcases, Extras: extras, DBs: s.dbs, Menu: s.menu, Compare: dbeaverRows, DBeaverQA: dbeaverFAQ, JSONLD: ld}
 }
