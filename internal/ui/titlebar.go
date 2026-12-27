@@ -68,10 +68,6 @@ func (t *TitleBar) Layout(gtx C) D {
 	w := gtx.Constraints.Max.X
 	gtx.Constraints = layout.Exact(image.Pt(w, h))
 	dim := !a.winFocused && a.w != nil
-	fg := pal.TextBright
-	if dim {
-		fg = pal.TextDim
-	}
 	// same surface as the sidebar/panels; the brand block lines up with
 	// the sidebar via a divider
 	fillRect(gtx, pal.Sidebar, image.Rect(0, 0, w, h))
@@ -160,11 +156,10 @@ func (t *TitleBar) Layout(gtx C) D {
 	bg := gtx
 	bg.Constraints = layout.Exact(image.Pt(sideW-brandX, h))
 	layout.W.Layout(bg, func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return t.logo(gtx) }),
-			layout.Rigid(layout.Spacer{Width: 10}.Layout),
-			layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 14, fg, AppName) }),
-		)
+		if dim { // like the text of an unfocused window
+			defer paint.PushOpacity(gtx.Ops, .55).Pop()
+		}
+		return drawWordmark(gtx, 16)
 	})
 	st.Pop()
 
@@ -227,9 +222,6 @@ func keyChip(gtx C, th *material.Theme, k string) D {
 		})
 	})
 }
-
-// logo draws the app mark.
-func (t *TitleBar) logo(gtx C) D { return drawLogo(gtx, 24) }
 
 type winGlyph int
 

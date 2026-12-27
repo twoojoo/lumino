@@ -2,8 +2,8 @@
 // (packaging/logo-source.png, 1024×1024 RGBA, and the simplified drawing
 // logo-source-small.png for 32 px and less; both rendered from the SVGs next
 // to them by scripts/logo-render.sh): PNGs 16–1024 for Linux, lumino.ico
-// (Windows) and lumino.icns (macOS) in -out, the tile-only logos the UI draws
-// in -ui, the website's logo, favicon and wordmark (from -wordmark) in -site.
+// (Windows) and lumino.icns (macOS) in -out, the wordmarks the UI draws in
+// -ui, the website's logo, favicon and wordmark (from -wordmark) in -site.
 //
 //	go run ./scripts/icongen
 package main
@@ -18,6 +18,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/image/draw"
 )
@@ -27,20 +28,6 @@ func resize(src image.Image, size int) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
 	draw.CatmullRom.Scale(dst, dst.Rect, src, src.Bounds(), draw.Src, nil)
 	return dst
-}
-
-// tileBounds is the opaque part of the artwork (the rounded tile).
-func tileBounds(img image.Image) image.Rectangle {
-	b := img.Bounds()
-	r := image.Rectangle{Min: b.Max, Max: b.Min}
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			if _, _, _, a := img.At(x, y).RGBA(); a > 0x8000 {
-				r = r.Union(image.Rect(x, y, x+1, y+1))
-			}
-		}
-	}
-	return r
 }
 
 func encode(img image.Image) []byte {
@@ -111,7 +98,7 @@ const smallMax = 32
 func main() {
 	src := flag.String("src", "packaging/logo-source.png", "1024×1024 logo artwork")
 	srcSmall := flag.String("src-small", "packaging/logo-source-small.png", "1024×1024 simplified artwork for small sizes")
-	wordmark := flag.String("wordmark", "docs/img/wordmark", "directory of the wordmark SVGs")
+	wordmark := flag.String("wordmark", "docs/img/wordmark", "directory of the wordmark SVGs and PNGs")
 	out := flag.String("out", "packaging/icons", "output directory")
 	ui := flag.String("ui", "internal/ui/assets", "UI assets directory")
 	site := flag.String("site", "internal/site/static/img", "website images directory")
@@ -155,20 +142,19 @@ func main() {
 	if err := writeICNS(filepath.Join(*out, "lumino.icns"), pngs); err != nil {
 		log.Fatal(err)
 	}
-	// UI: the tile without the transparent safe-area margin, sized for
-	// HiDPI title bars (24dp at up to ~4x) and the welcome screen
-	tile := image.NewNRGBA(image.Rect(0, 0, 0, 0))
-	if sub, ok := art.(interface {
-		SubImage(image.Rectangle) image.Image
-	}); ok {
-		t := sub.SubImage(tileBounds(art))
-		tile = resize(t, 512) // the UI scales it down per size (internal/ui/logo.go)
-	}
-	if err := os.WriteFile(filepath.Join(*ui, "logo.png"), encode(tile), 0o644); err != nil {
-		log.Fatal(err)
-	}
-	// title bar at 1x: the simplified drawing, which has no margin
-	if err := os.WriteFile(filepath.Join(*ui, "logo-small.png"), encode(resize(small, 128)), 0o644); err != nil {
-		log.Fatal(err)
+	// UI: wordmarks of the title bar (simplified at 1x) and the welcome
+	// screen; the UI scales them down per size (internal/ui/logo.go)
+	for _, name := range []string{"on-dark", "on-light", "small-on-dark", "small-on-light"} {
+		img := readPNG(filepath.Join(*wordmark, "lumino-"+name+".png"))
+		b := img.Bounds()
+		w := 1200
+		if strings.HasPrefix(name, "small-") {
+			w = 480
+		}
+		dst := image.NewNRGBA(image.Rect(0, 0, w, w*b.Dy()/b.Dx()))
+		draw.CatmullRom.Scale(dst, dst.Rect, img, b, draw.Src, nil)
+		if err := os.WriteFile(filepath.Join(*ui, "wordmark-"+name+".png"), encode(dst), 0o644); err != nil {
+			log.Fatal(err)
+		}
 	}
 }

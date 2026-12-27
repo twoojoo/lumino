@@ -698,9 +698,8 @@ func (w *welcome) layout(gtx C, a *App) D {
 	}
 	return layout.Center.Layout(gtx, func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return drawLogo(gtx, 72) }),
-			layout.Rigid(layout.Spacer{Height: 12}.Layout),
-			layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 28, pal.TextBright, AppName) }),
+			layout.Rigid(func(gtx C) D { return drawWordmark(gtx, 68) }),
+			layout.Rigid(layout.Spacer{Height: 10}.Layout),
 			layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 13, pal.TextDim, "a fast, native database IDE") }),
 			layout.Rigid(layout.Spacer{Height: 18}.Layout),
 			layout.Rigid(func(gtx C) D {

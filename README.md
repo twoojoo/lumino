@@ -1,9 +1,6 @@
 <div align="center">
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/img/wordmark/lumino-on-light.svg">
-  <img src="docs/img/wordmark/lumino-on-dark.svg" width="360" alt="Lumino DB logo">
-</picture>
+<img src="docs/img/wordmark/lumino-banner.svg" width="400" alt="Lumino DB logo">
 
 # Lumino DB
 
