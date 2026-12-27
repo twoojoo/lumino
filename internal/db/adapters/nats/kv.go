@@ -149,8 +149,11 @@ func (b *bucket) ttl(at time.Time, h natsgo.Header) time.Duration {
 
 func (*conn) KeySeparator() string { return "." }
 
+// valueCol: a key has a value, empty at least.
+var valueCol = db.Column{Name: "value", DBType: "STRING", Kind: db.KindText}
+
 func (*conn) KeyTypes() []db.KeyType {
-	return []db.KeyType{{Name: kvType, Label: "Value", Short: "VAL", Columns: []db.Column{textCol("value")}, EditCols: []int{0},
+	return []db.KeyType{{Name: kvType, Label: "Value", Short: "VAL", Columns: []db.Column{valueCol}, EditCols: []int{0},
 		Single: true, Creates: true}}
 }
 
@@ -162,7 +165,7 @@ func (*conn) PrefixPattern(prefix string) string {
 
 func (*conn) DisplayKey(key string) string { return key }
 
-func (*conn) ReadStatement(key, _ string) string { return command("kv", "get", "BUCKET", key) }
+func (*conn) ReadStatement(bucket, key, _ string) string { return command("kv", "get", bucket, key) }
 
 // keyFilter splits a pattern into the subjects the server filters and what
 // is left to check here.
@@ -428,12 +431,12 @@ func (c *conn) ReadKey(ctx context.Context, schema, key, _, _ string, _ int) (*d
 		return nil, db.ErrKeyNotFound
 	}
 	v := value(m.Data)
-	col := textCol("value")
+	col := valueCol
 	if _, ok := v.([]byte); ok {
-		col = db.Column{Name: "value", DBType: "BYTES", Kind: db.KindBytes, Nullable: true}
+		col = db.Column{Name: "value", DBType: "BYTES", Kind: db.KindBytes}
 	}
 	kc := &db.KeyContent{Info: db.KeyInfo{Key: key, Type: kvType, TTL: b.ttl(m.Time, m.Header), Size: int64(len(m.Data))},
-		Columns: []db.Column{col}, Rows: []db.Row{{v}}, Total: 1,
+		Columns: []db.Column{col}, Rows: []db.Row{{v}}, Total: int64(len(m.Data)),
 		Details: [][2]string{{"Revision", strconv.FormatUint(m.Seq, 10)}, {"Written", m.Time.Local().Format("2006-01-02 15:04:05")}}}
 	if h := b.si.Config.MaxPerSubject; h > 1 {
 		kc.Details = append(kc.Details, [2]string{"History", fmt.Sprintf("last %d revisions kept", h)})

@@ -114,8 +114,8 @@ type KeyBrowser interface {
 	// DisplayKey is the name of a key for people: printable, quoted when
 	// it has other bytes.
 	DisplayKey(key string) string
-	// ReadStatement reads a key in a console.
-	ReadStatement(key, typ string) string
+	// ReadStatement reads a key in a console opened on db.
+	ReadStatement(db, key, typ string) string
 }
 
 // Message is a message of a log or of a live subscription.
@@ -221,6 +221,8 @@ type ConfigAdmin interface {
 	ConfigStatement(kind, parent, name, config string, edit bool) (string, error)
 	// ConfigHint documents the settings worth knowing.
 	ConfigHint(kind string) string
+	// LogOf names the log holding a key space or a blob store ("" = none).
+	LogOf(kind, name string) string
 }
 
 // SubjectFollower is implemented by a MessageLog that can follow the

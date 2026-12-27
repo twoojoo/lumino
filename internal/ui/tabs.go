@@ -219,6 +219,7 @@ func (a *App) newConsole(connID, schema, text string) *ConsoleTab {
 // newConsoleIn opens a console on a catalog and schema (catalog "" = the
 // connection's).
 func (a *App) newConsoleIn(connID, catalog, schema, text string) *ConsoleTab {
+	schema = a.sessionSchema(connID, schema)
 	t := newConsoleTab(a, prefs.TabState{Kind: "console", ConnID: connID, Schema: schema, Catalog: catalog, Text: text,
 		Manual: a.connProtected(connID)}) // protected connections start with manual transactions
 	a.addTab(t)
@@ -228,6 +229,10 @@ func (a *App) newConsoleIn(connID, catalog, schema, text string) *ConsoleTab {
 // openObject opens a relation's data (or a routine's DDL), reusing a tab
 // already showing it.
 func (a *App) openObject(connID string, ref db.ObjectRef, view string) {
+	if ownView(ref.Type) && view != "ddl" {
+		a.openOwnView(connID, ref)
+		return
+	}
 	if i := a.findTab(func(t Tab) bool {
 		tt, ok := t.(*TableTab)
 		return ok && tt.connID == connID && tt.ref == ref

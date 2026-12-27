@@ -107,6 +107,7 @@ type KeysTab struct {
 	grabX    float32
 
 	detail *keyDetail
+	traits db.KeySpaceTraits
 
 	typeBtn, searchBtn, clearBtn, newBtn, moreBtn, allBtn, delBtn, menuBtn widget.Clickable
 	viewBtn                                                                [2]widget.Clickable
@@ -149,6 +150,35 @@ func (t *KeysTab) kb() db.KeyBrowser {
 	}
 	kb, _ := db.As[db.KeyBrowser](cs.conn)
 	return kb
+}
+
+// loadTraits learns what can be done in the key space.
+func (t *KeysTab) loadTraits() {
+	cs := t.a.connState(t.connID)
+	if cs.conn == nil {
+		return
+	}
+	d, ok := db.As[db.KeySpaceDescriber](cs.conn)
+	if !ok {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		tr, err := d.KeySpaceTraits(ctx, t.schema)
+		t.a.post(func() {
+			if err == nil { // else the scan shows the error
+				t.traits = tr
+			}
+		})
+	}()
+}
+
+// oneType reports whether all the keys are of the same type: nothing to
+// tell apart.
+func (t *KeysTab) oneType() bool {
+	kb := t.kb()
+	return kb != nil && len(kb.KeyTypes()) == 1
 }
 
 func (t *KeysTab) Title() string      { return t.schema + " · keys" }
@@ -248,6 +278,9 @@ func (t *KeysTab) scan(all bool) {
 		if kb == nil {
 			t.scanning, t.err = false, fmt.Errorf("this database has no key browser")
 			return
+		}
+		if t.cursor == "" {
+			t.loadTraits()
 		}
 		t.connGen = cs.gen
 		ctx, cancel := context.WithCancel(context.Background())
@@ -535,13 +568,20 @@ func (t *KeysTab) removed(k string) {
 }
 
 // deleteKeys deletes keys after a confirmation.
-func (t *KeysTab) deleteKeys(keys []string, what string) {
+func (t *KeysTab) deleteKeys(keys []string, what string) { t.dropKeys(keys, what, false) }
+
+// dropKeys deletes keys, or purges them with their history.
+func (t *KeysTab) dropKeys(keys []string, what string, purge bool) {
 	a, kb := t.a, t.kb()
 	if len(keys) == 0 || kb == nil || !a.allowMutation(t.connID, "Deleting keys") {
 		return
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Delete %s from %s of %s?\n", what, t.schema, a.connState(t.connID).name())
+	ask := "Delete"
+	if purge {
+		ask = "Purge"
+	}
+	fmt.Fprintf(&b, "%s %s from %s of %s?\n", ask, what, t.schema, a.connState(t.connID).name())
 	for i, k := range keys {
 		if i == 10 {
 			fmt.Fprintf(&b, "\n… and %d more", len(keys)-10)
@@ -549,12 +589,25 @@ func (t *KeysTab) deleteKeys(keys []string, what string) {
 		}
 		b.WriteString("\n" + kb.DisplayKey(k))
 	}
-	b.WriteString("\n\nIt can't be undone.")
-	c := newConfirm(a, "Delete keys", b.String(), true, func(bool) {
+	verb, title, run := "Delete", "Delete keys", kb.DeleteKeys
+	switch {
+	case purge:
+		p, ok := db.As[db.KeyPurger](a.connState(t.connID).conn)
+		if !ok {
+			return
+		}
+		verb, title, run = "Purge", "Purge keys", p.PurgeKeys
+		b.WriteString("\n\nTheir history is deleted too. It can't be undone.")
+	case t.traits.Deleted != "":
+		b.WriteString("\n\n" + upper(t.traits.Deleted[:1]) + t.traits.Deleted[1:] + ".")
+	default:
+		b.WriteString("\n\nIt can't be undone.")
+	}
+	c := newConfirm(a, title, b.String(), true, func(bool) {
 		desc := fmt.Sprintf("Deleting %d key(s)", len(keys))
 		a.flash(desc+"…", false)
 		go func() {
-			n, err := kb.DeleteKeys(context.Background(), t.schema, keys, func(n int64) {
+			n, err := run(context.Background(), t.schema, keys, func(n int64) {
 				a.post(func() { a.flash(fmt.Sprintf("%s: %d done…", desc, n), false) })
 			})
 			a.post(func() {
@@ -574,7 +627,7 @@ func (t *KeysTab) deleteKeys(keys []string, what string) {
 			})
 		}()
 	})
-	c.okLabel = "Delete"
+	c.okLabel = verb
 	if a.connProtected(t.connID) {
 		c.typeName, c.prodCtx = a.connState(t.connID).name(), a.connState(t.connID).name()
 	}
@@ -666,14 +719,20 @@ func (t *KeysTab) contextMenu(l keyLine) {
 	} else {
 		k := l.key.Key
 		add(icOpen, "Open", false, func() { t.showKey(k) })
-		add(icConsole, "Read in new console", false, func() { a.newConsole(t.connID, t.schema, kb.ReadStatement(k, l.key.Type)) })
+		add(icConsole, "Read in new console", false, func() { a.newConsole(t.connID, t.schema, kb.ReadStatement(t.schema, k, l.key.Type)) })
 		if ty, _ := t.typeOf(l.key.Type); ty.Log {
 			add(icLogs, "Messages", false, func() { a.openLog(t.connID, t.schema, k) })
+		}
+		if _, ok := db.As[db.KeyHistorian](a.connState(t.connID).conn); ok {
+			add(icHistory, "History", false, func() { t.showKey(k); t.detail.showHistory() })
 		}
 		add(icCopyText, "Copy name", false, func() { a.copyLater(k) })
 		if !ro {
 			items = append(items, &menuItem{sep: true})
 			add(icDelete, "Delete…", true, func() { t.deleteKeys([]string{k}, "this key") })
+			if _, ok := db.As[db.KeyPurger](a.connState(t.connID).conn); ok {
+				add(icClear, "Purge with its history…", true, func() { t.dropKeys([]string{k}, "this key", true) })
+			}
 			if s := t.selected(); len(s) > 1 && t.sel[k] {
 				add(icDelete, fmt.Sprintf("Delete the %d selected keys…", len(s)), true, func() { t.deleteKeys(s, fmt.Sprintf("the %d selected keys", len(s))) })
 			}
@@ -825,7 +884,12 @@ func (t *KeysTab) Layout(gtx C) D {
 							return iconOnly(gtx, &t.clearBtn, icClear, 15)
 						}),
 						layout.Rigid(layout.Spacer{Width: 6}.Layout),
-						layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &t.typeBtn, icFilter, label, tc, pal.Hover) }),
+						layout.Rigid(func(gtx C) D {
+							if t.oneType() {
+								return D{}
+							}
+							return pillButton(gtx, th, &t.typeBtn, icFilter, label, tc, pal.Hover)
+						}),
 						layout.Rigid(layout.Spacer{Width: 6}.Layout),
 						layout.Rigid(func(gtx C) D {
 							if t.scanning {
@@ -1069,7 +1133,12 @@ func (t *KeysTab) layoutLine(gtx C, i int) D {
 					size = db.HumanBytes(l.key.Size)
 				}
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx C) D { return t.typeBadge(gtx, l.key.Type, 56) }),
+					layout.Rigid(func(gtx C) D {
+						if t.oneType() {
+							return mdi(gtx, icKey, pal.TextDim, 13)
+						}
+						return t.typeBadge(gtx, l.key.Type, 56)
+					}),
 					layout.Rigid(layout.Spacer{Width: 8}.Layout),
 					layout.Flexed(1, func(gtx C) D { return a.tipLbl(gtx, "keys/"+id, fontMono, 12, textC, l.label) }),
 					cell(ttl, 66, tc),
@@ -1097,10 +1166,20 @@ func (a *App) keySpaceMenu(connID, schema string, console bool) []*menuItem {
 		add(icEye, "Live messages", func() { a.openLive(connID, schema) })
 	}
 	if _, ok := db.As[db.SpaceAnalyzer](cs.conn); ok {
-		add(icTree, "Memory analysis", func() { a.openSpace(connID, schema) })
+		label := "Memory analysis"
+		if _, ok := db.As[db.KeySpaceDescriber](cs.conn); ok {
+			label = "Space analysis"
+		}
+		add(icTree, label, func() { a.openSpace(connID, schema) })
 	}
 	if _, ok := db.As[db.ServerMonitor](cs.conn); ok {
 		add(icCluster, "Server activity", func() { a.openMonitor(connID) })
+	}
+	if ca := a.configAdmin(connID); ca != nil && !cs.opensSchemas() {
+		add(icSettings, "Configuration…", func() { a.openConfig(connID, db.ConfigKeys, "", schema, nil) })
+		if log := ca.LogOf(db.ConfigKeys, schema); log != "" {
+			add(icLogs, "Messages of its stream", func() { a.openLog(connID, "", log) })
+		}
 	}
 	return items
 }

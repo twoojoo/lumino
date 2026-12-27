@@ -406,11 +406,15 @@ func (p *SecretPrompt) Layout(gtx C) D {
 	if p.saveBtn.Clicked(gtx) {
 		p.save = !p.save
 	}
+	secret := "Password"
+	if drv, ok := db.Lookup(p.cfg.Driver); ok {
+		secret = drv.Info().SecretLabel(p.cfg.Param)
+	}
 	return p.d.layout(gtx, th, 460, icLock, "Connect to "+p.cfg.Name, func(gtx C) D {
 		var ch []layout.FlexChild
 		if p.needPw {
 			ch = append(ch, layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Password", 110, func(gtx C) D { return textField(gtx, th, &p.pw, p.cfg.User, false) })
+				return formRow(gtx, th, secret, 110, func(gtx C) D { return textField(gtx, th, &p.pw, p.cfg.User, false) })
 			}))
 		}
 		if p.needSSH {

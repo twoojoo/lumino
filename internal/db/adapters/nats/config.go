@@ -610,3 +610,14 @@ func (c *conn) saveConsumer(ctx context.Context, stream, name string, cfg config
 	}
 	return &ci, ci.decode()
 }
+
+// LogOf is the stream behind a bucket or a store.
+func (*conn) LogOf(kind, name string) string {
+	switch kind {
+	case db.ConfigKeys:
+		return kvStream + name
+	case db.ConfigBlobs:
+		return objStream + name
+	}
+	return ""
+}

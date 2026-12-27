@@ -326,6 +326,8 @@ func (c *conn) ServerStats(ctx context.Context) (*db.ServerStats, error) {
 		st.Role = fmt.Sprintf("%d servers", len(vs))
 	case c.source() == byHTTP:
 		st.Role = "server " + vs[0].Name + " only"
+	case len(vs) == 1:
+		st.Role = "server " + vs[0].Name
 	}
 	st.Counters["Messages from clients"], st.Counters["Messages to clients"] = float64(s.InMsgs), float64(s.OutMsgs)
 	st.Counters["JetStream API calls"], st.Counters["JetStream API errors"] = float64(api), float64(apiErrors)

@@ -1108,7 +1108,12 @@ func (t *ConsoleTab) layoutToolbar(gtx C) D {
 			}
 			items = append(items,
 				layout.Rigid(func(gtx C) D { return layout.Inset{Left: 6, Right: 6}.Layout(gtx, vsep) }),
-				btn(&t.schemaBtn, icSchema, schema, "Schema used for unqualified names", pal.Text),
+				layout.Rigid(func(gtx C) D {
+					if cs := t.cs(); cs.conn != nil && !cs.caps().Schemas && !cs.caps().Catalogs {
+						return D{} // nothing to choose
+					}
+					return layout.Flex{}.Layout(gtx, btn(&t.schemaBtn, icSchema, schema, "Schema used for unqualified names", pal.Text))
+				}),
 				layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }),
 				btn(&t.aiBtn, icAI, "", "Ask the assistant about this SQL", pal.TextDim),
 				btn(&t.saveBtn, icBookmark, "", "Save this query", pal.TextDim),

@@ -79,6 +79,22 @@ func (a *App) reviewRun(connID, title, stmt, shown string, done func()) {
 
 // reviewRunIn is reviewRun with a current schema.
 func (a *App) reviewRunIn(connID, schema, title, stmt, shown string, done func()) {
+	a.reviewRunOr(connID, schema, title, stmt, shown, done, nil)
+}
+
+// sessionSchema is the schema of the sessions of a view: key spaces and
+// logs can be objects of databases without schemas.
+func (a *App) sessionSchema(connID, schema string) string {
+	if cs := a.connState(connID); cs.conn != nil && !cs.caps().Schemas {
+		return ""
+	}
+	return schema
+}
+
+// reviewRunOr is reviewRunIn telling the failures to failed (nil = only
+// the status line).
+func (a *App) reviewRunOr(connID, schema, title, stmt, shown string, done func(), failed func(error)) {
+	schema = a.sessionSchema(connID, schema)
 	cs := a.connState(connID)
 	lang := cs.language()
 	if k := lang.Classify(stmt); k.Modifies() && !a.allowMutation(connID, title) {
@@ -93,7 +109,11 @@ func (a *App) reviewRunIn(connID, schema, title, stmt, shown string, done func()
 			a.do(title, func() error {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 				defer cancel()
-				return runStatement(ctx, conn, ro, schema, stmt)
+				err := runStatement(ctx, conn, ro, schema, stmt)
+				if err != nil && failed != nil {
+					a.post(func() { failed(err) })
+				}
+				return err
 			}, func() {
 				if done != nil {
 					done()
@@ -161,6 +181,7 @@ type formField struct {
 	multi  bool
 	plain  bool
 	masked bool
+	height int // dp of a multi-line field (0 = 200)
 }
 
 // FormDialog asks a few values; submit validates them and returns an
@@ -274,7 +295,7 @@ func (f *FormDialog) Layout(gtx C) D {
 	var rows []layout.FlexChild
 	if f.note != "" {
 		rows = append(rows, layout.Rigid(func(gtx C) D {
-			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return lbl(gtx, th, fontSans, 12, pal.TextDim, f.note) })
+			return layout.Inset{Bottom: 10}.Layout(gtx, func(gtx C) D { return a.selText(gtx, "formnote", fontSans, 12, pal.TextDim, f.note, 0) })
 		}))
 	}
 	for _, fl := range f.fields {
@@ -289,7 +310,11 @@ func (f *FormDialog) Layout(gtx C) D {
 						case fl.plain:
 							return textField(gtx, th, &fl.text, fl.hint, false)
 						case fl.multi:
-							gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, gtx.Dp(200)))
+							h := fl.height
+							if h == 0 {
+								h = 200
+							}
+							gtx.Constraints = layout.Exact(image.Pt(gtx.Constraints.Max.X, gtx.Dp(unitDp(h))))
 							return rborder(gtx, pal.Border, pal.CodeBg, 6, func(gtx C) D { return inset(1).Layout(gtx, fl.code.Layout) })
 						}
 						return queryField(gtx, fl.code)

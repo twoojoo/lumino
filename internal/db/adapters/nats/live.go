@@ -156,7 +156,10 @@ func (c *conn) Subscribe(ctx context.Context, _ string, subjects []string, ready
 	}()
 	dropped := 0 // by the client, before the ones counted here
 	before := nc.LastError()
-	if err := nc.FlushWithContext(ctx); err != nil {
+	flush, done := context.WithTimeout(ctx, requestTimeout) // it wants a deadline
+	err = nc.FlushWithContext(flush)
+	done()
+	if err != nil {
 		if cause := context.Cause(ctx); cause != nil && ctx.Err() != nil && !errors.Is(cause, context.Canceled) {
 			return cause
 		}

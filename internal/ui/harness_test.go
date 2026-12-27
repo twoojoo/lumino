@@ -31,6 +31,7 @@ import (
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mongo"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mssql"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mysql"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/nats"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/oracle"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"

@@ -66,6 +66,7 @@ type DataGrid struct {
 	model gridModel
 
 	colW      []int
+	resized   bool // by the user
 	colsKey   string
 	scrollX   int
 	scrollY   int
@@ -911,6 +912,7 @@ func (g *DataGrid) onPointer(gtx C, e pointer.Event) {
 			return
 		}
 		if g.resizeCol >= 0 && g.resizeCol < len(g.colW) {
+			g.resized = true
 			g.colW[g.resizeCol] = max(gtx.Dp(30), g.resizeW+int(e.Position.X-g.resizeX))
 			return
 		}

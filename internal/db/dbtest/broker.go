@@ -290,7 +290,7 @@ func brokerStreams(t *testing.T, ctx context.Context, conn db.Conn, tg BrokerTar
 	t.Run("follow", func(t *testing.T) {
 		fresh(t, "stream", "t-follow", "--subjects 't.f.>'")
 		run(t, "pub t.f.a before --jetstream")
-		ctx, cancel := context.WithCancel(ctx)
+		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ready := make(chan struct{})
 		got := make(chan db.Message, 1000)
@@ -764,7 +764,7 @@ func brokerLive(t *testing.T, ctx context.Context, conn db.Conn, run runner, fai
 	req, _ := db.As[db.Requester](conn)
 	sub := func(subjects ...string) (<-chan db.Message, func()) {
 		t.Helper()
-		ctx, cancel := context.WithCancel(ctx)
+		ctx, cancel := context.WithCancel(context.Background()) // views subscribe without a deadline
 		ready, got, done := make(chan struct{}), make(chan db.Message, 1000), make(chan error, 1)
 		go func() {
 			done <- live.Subscribe(ctx, "", subjects, func() { close(ready) }, func(m db.Message) { got <- m })
