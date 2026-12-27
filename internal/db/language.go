@@ -175,6 +175,21 @@ type Guarded interface {
 	SetGuard(Guard)
 }
 
+// CostlyReads is implemented by languages with reads that can stop a busy
+// server: CostlyRead says why, "" for the others. The assistant doesn't
+// run them and consoles confirm them on protected connections.
+type CostlyReads interface {
+	CostlyRead(stmt string) string
+}
+
+// CostlyRead is the reason not to run stmt lightly ("" = none).
+func CostlyRead(l Language, stmt string) string {
+	if c, ok := l.(CostlyReads); ok {
+		return c.CostlyRead(stmt)
+	}
+	return ""
+}
+
 // IsDynamic reports whether stmt is a dynamic statement of l.
 func IsDynamic(l Language, stmt string) bool {
 	rc, ok := l.(RuntimeClassifier)

@@ -170,6 +170,80 @@ func TestUISiteMongoScreenshots(t *testing.T) {
 	h.shot("pipeline")
 }
 
+// TestUISiteRedisScreenshots renders the key browser on the disposable
+// Redis of scripts/dbs.
+func TestUISiteRedisScreenshots(t *testing.T) {
+	out := os.Getenv("LUMINO_SITE_SHOTS")
+	if out == "" {
+		t.Skip("LUMINO_SITE_SHOTS not set (make site-shots)")
+	}
+	out, _ = filepath.Abs(out)
+	tg := dbtest.KeyTargets()["redis"]
+	tg.Schema = "db0"
+	conn := dbtest.OpenKeys(t, tg)
+	dbtest.Cmd(t, dbtest.KeySession(t, conn, "db0"), "FLUSHALL\n"+siteRedisFixture()) // a disposable server
+	cfg := tg.Config
+	cfg.ID, cfg.Name = "shop", "shop"
+	h := newHarness(t, []db.Config{cfg}, Options{Connection: "shop"})
+	h.dir = out
+	h.setWindow(1120, 700, 2)
+	a := h.a
+	h.waitFor("console", func() bool { return h.console() != nil && a.connState("shop").status == stReady })
+	kt := a.openKeys("shop", "db0", "")
+	h.waitFor("keys", func() bool { return kt.finished })
+	for _, p := range []string{"cart:", "session:"} {
+		kt.expanded[p] = true
+	}
+	kt.showKey("customer:7")
+	h.waitFor("key", func() bool { return kt.detail.data != nil })
+	d := kt.detail
+	for r := 0; r < d.data.Rows(); r++ {
+		if d.data.Value(r, 0) == "points" {
+			d.setText(r, 1, "1450", false)
+			d.grid.SelectCell(r, 1)
+		}
+	}
+	h.settle(300 * time.Millisecond)
+	a.status = ""
+	h.shot("keys")
+	d.revert()
+	lt := a.openLog("shop", "db0", "orders")
+	h.waitFor("messages", func() bool { return len(lt.list.msgs) > 0 })
+	lt.startFollow()
+	h.waitFor("live", func() bool { return lt.live })
+	lt.list.grid.SelectCell(1, 4)
+	h.settle(300 * time.Millisecond)
+	a.status = ""
+	h.shot("stream")
+}
+
+// siteRedisFixture is the cache of the shop.
+func siteRedisFixture() string {
+	names := []string{"Ada Lovelace", "Alan Turing", "Grace Hopper", "Edsger Dijkstra", "Margaret Hamilton", "Donald Knuth", "Barbara Liskov", "Ken Thompson"}
+	var b strings.Builder
+	for i, n := range names {
+		mail := strings.ToLower(strings.ReplaceAll(n, " ", "."))
+		fmt.Fprintf(&b, "HSET customer:%d name %q email %s@example.com country %s points %d tier gold last_order %d\n", i+1, n, mail, []string{"UK", "USA", "Italy"}[i%3], 120*(i+3), 900+i)
+	}
+	for i := 0; i < 40; i++ {
+		fmt.Fprintf(&b, "XADD orders %d-0 customer %d product %s total %d.90 status %s\n", 1777880000000+i*431_000, i%8+1,
+			[]string{"KB-01", "MS-02", "HS-03", "MN-27"}[i*i%4], 20+(i*37)%300, []string{"paid", "shipped", "pending"}[i%3])
+	}
+	b.WriteString(`HSET customer:7 otp 418203
+HPEXPIRE customer:7 540000 FIELDS 1 otp
+SADD cart:3 KB-01 MS-02
+SADD cart:7 HS-03 MN-27 CB-10
+EXPIRE cart:3 5400
+EXPIRE cart:7 86000
+SET session:9f86d081 '{"customer": 7, "since": "2026-05-04T09:12:00Z"}' EX 1500
+SET session:5e884898 '{"customer": 3, "since": "2026-05-04T09:31:00Z"}' EX 3300
+RPUSH queue:mail welcome:41 receipt:907 receipt:908
+ZADD top:products 412 KB-01 380 MS-02 275 HS-03 190 MN-27
+JSON.SET config:checkout $ '{"currency": "EUR", "free_shipping_over": 50}'
+SET rate:api:10.0.0.4 17 EX 40`)
+	return b.String()
+}
+
 // siteMongoFixture is the orders collection of the pipeline screenshot.
 func siteMongoFixture() string {
 	countries := []string{"Italy", "Netherlands", "Norway", "Germany", "Japan", "Canada"}

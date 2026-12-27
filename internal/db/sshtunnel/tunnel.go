@@ -164,6 +164,28 @@ func (t *Tunnel) LocalAddr() (string, int) {
 	return "127.0.0.1", a.Port
 }
 
+// Dial opens a connection to addr (as seen from the bastion) through the
+// SSH connection, without the local listener.
+func (t *Tunnel) Dial(ctx context.Context, network, addr string) (net.Conn, error) {
+	remote, err := t.client.DialContext(ctx, network, addr)
+	if err != nil {
+		return nil, fmt.Errorf("SSH tunnel to %s: %w", addr, err)
+	}
+	// SSH channels have no deadlines, that drivers need: a pipe has them
+	local, inner := net.Pipe()
+	go func() {
+		_, _ = io.Copy(remote, inner)
+		remote.Close()
+		inner.Close()
+	}()
+	go func() {
+		_, _ = io.Copy(inner, remote)
+		inner.Close()
+		remote.Close()
+	}()
+	return local, nil
+}
+
 func (t *Tunnel) accept() {
 	defer t.wg.Done()
 	for {

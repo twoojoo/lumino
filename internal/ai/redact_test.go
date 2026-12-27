@@ -35,3 +35,12 @@ func TestTextToolCalls(t *testing.T) {
 		t.Fatalf("got %+v", calls)
 	}
 }
+
+func TestSensitiveColumn(t *testing.T) {
+	for name, want := range map[string]bool{"password": true, "requirepass": true, "masterauth": true, "primaryauth": true, "tls-key-file-pass": true,
+		"tls-client-key-file-pass": true, "api_key": true, "author": false, "authority": false, "passenger": false, "compass": false, "maxmemory": false, "tls-auth-clients": true} {
+		if SensitiveColumn(name) != want {
+			t.Errorf("%s: %v", name, !want)
+		}
+	}
+}

@@ -685,7 +685,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 				return formRow(gtx, th, "From URL", lw, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D {
-							return textField(gtx, th, &d.urlEd, "paste postgres://user:pass@host:5432/db …", true)
+							return textField(gtx, th, &d.urlEd, "paste postgres://user:pass@host:5432/db, redis://…, mongodb://…", true)
 						}),
 						layout.Rigid(layout.Spacer{Width: 6}.Layout),
 						layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &d.urlBtn, nil, "Fill", pal.Text, pal.Hover) }),
@@ -857,8 +857,8 @@ func (d *ConnDialog) Layout(gtx C) D {
 					return formRow(gtx, th, "Parameters", lw, func(gtx C) D { return textArea(gtx, th, &d.params, "driver options, one key=value per line", 70) })
 				}),
 				layout.Rigid(func(gtx C) D {
-					return formRow(gtx, th, "Init SQL", lw, func(gtx C) D {
-						return textArea(gtx, th, &d.initSQL, "run on every new session, e.g. SET search_path TO app", 70)
+					return formRow(gtx, th, "On connect", lw, func(gtx C) D {
+						return textArea(gtx, th, &d.initSQL, "statements run on every new session, e.g. SET search_path TO app", 70)
 					})
 				}),
 			)

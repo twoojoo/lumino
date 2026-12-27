@@ -112,6 +112,12 @@ type Driver interface {
 	Open(ctx context.Context, cfg *Config) (Conn, error)
 }
 
+// TunnelDialer is implemented by drivers opening their connections with
+// Config.Dial when an SSH tunnel is configured: all the nodes of a cluster
+// are reached through it (the others get the address of a local forward to
+// the first node).
+type TunnelDialer interface{ DialsTunnel() bool }
+
 var (
 	regMx   sync.RWMutex
 	drivers = map[string]Driver{}
@@ -289,6 +295,10 @@ type Config struct {
 	ReadOnly  bool  `json:"readOnly,omitempty"`
 
 	Password string `json:"-"`
+
+	// Dial reaches an address through the SSH tunnel (TunnelDialer
+	// drivers); nil = directly.
+	Dial func(ctx context.Context, network, addr string) (net.Conn, error) `json:"-"`
 }
 
 // Addr returns host:port with the driver default port.

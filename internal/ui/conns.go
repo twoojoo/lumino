@@ -42,7 +42,9 @@ type connState struct {
 	err    error
 	// askPassphrase: the SSH key is encrypted and no passphrase is stored
 	askPassphrase bool
-	gen           int // bumped on every connect/disconnect: drops stale results
+	// askPassword: the server wants a password and none was given
+	askPassword bool
+	gen         int // bumped on every connect/disconnect: drops stale results
 
 	catalogs   []string
 	schemas    map[string][]db.Schema // by catalog
@@ -204,7 +206,8 @@ func (a *App) connectOr(id string, then func(*connState), failed func(error)) {
 		}
 		c.SSH = &s
 	}
-	if (needPw && !passwordOptional(&c)) || needSSH {
+	needPw = needPw && (!passwordOptional(&c) || cs.askPassword)
+	if needPw || needSSH {
 		// connecting while the prompt is open: the tree doesn't ask again
 		cs.status, cs.err = stConnecting, nil
 		cs.gen++
@@ -280,10 +283,16 @@ func (a *App) openConn(cs *connState, c db.Config, onOK func()) {
 					a.connectOr(cs.id, nil, nil)
 					return
 				}
+				if errors.Is(err, db.ErrPasswordRequired) && !cs.askPassword {
+					cs.askPassword, cs.status = true, stIdle
+					a.connectOr(cs.id, nil, nil)
+					return
+				}
+				cs.askPassword = false
 				cs.fail(err)
 				return
 			}
-			cs.askPassphrase = false
+			cs.askPassphrase, cs.askPassword = false, false
 			cs.conn, cs.status = conn, stReady
 			cs.resetMeta()
 			if onOK != nil {

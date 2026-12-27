@@ -495,6 +495,18 @@ func (a *App) openPalette() {
 			continue
 		}
 		id := c.ID
+		if cs.opensSchemas() {
+			for _, sc := range cs.schemas[""] {
+				if sc.Extra != "" || sc.Current {
+					add(icKey, "Browse keys  ·  "+sc.Name+" · "+c.Name, func() { a.openKeys(id, sc.Name, "") })
+				}
+			}
+			for _, it := range a.keySpaceMenu(id, cs.defaultSchema(""), false) {
+				add(it.icon, it.label+"  ·  "+c.Name, it.action)
+			}
+		} else if cs.monitor() != nil {
+			add(icCluster, "Server activity  ·  "+c.Name, func() { a.openMonitor(id) })
+		}
 		for k, list := range cs.objects {
 			for _, o := range list {
 				ref := o.Ref
@@ -607,6 +619,8 @@ func (a *App) onKey(gtx C, e key.Event) {
 			t.review()
 		} else if t, ok := a.activeTab().(*ConsoleTab); ok {
 			a.saveQueryDialog(t.connID, t.ed.Text())
+		} else if t, ok := a.activeTab().(interface{ saveTab() }); ok {
+			t.saveTab()
 		}
 	case short && e.Name == "J":
 		a.ai.open = !a.ai.open
@@ -616,6 +630,8 @@ func (a *App) onKey(gtx C, e key.Event) {
 			t.refreshAll()
 		case *ConsoleTab:
 			t.run(false)
+		case interface{ refreshTab() }:
+			t.refreshTab()
 		}
 	}
 }
@@ -633,6 +649,8 @@ func (a *App) escape(gtx C) {
 			t.cancel() // when running
 		case *TableTab:
 			t.stop() // when loading
+		case interface{ stopTab() }:
+			t.stopTab()
 		}
 	}
 }

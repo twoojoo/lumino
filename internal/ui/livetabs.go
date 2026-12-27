@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"gioui.org/layout"
@@ -200,6 +202,7 @@ type MonitorTab struct {
 	prev    *db.ServerStats
 	prevAt  time.Time
 	at      time.Time
+	tried   time.Time // last refresh, failed ones too
 	rates   map[string]float64
 	ops     []db.Operation
 	err     error
@@ -208,16 +211,36 @@ type MonitorTab struct {
 	idle    bool
 	grid    *DataGrid
 	list    widget.List
+	// other facts about the server: view 0 are the operations
+	view    int
+	report  *db.Report
+	repErr  error
+	repGrid *DataGrid
 
 	pauseBtn, idleBtn, killBtn widget.Clickable
+	viewBtns                   []widget.Clickable
+}
+
+// monitor returns what reads the activity of the server (nil = nothing).
+func (cs *connState) monitor() db.ServerMonitor {
+	if cs.conn == nil {
+		return nil
+	}
+	if m, ok := db.As[db.ServerMonitor](cs.conn); ok {
+		return m
+	}
+	if t := cs.docTools(); t != nil {
+		return t
+	}
+	return nil
 }
 
 func (a *App) openMonitor(connID string) {
-	if a.connState(connID).docTools() == nil {
+	if a.connState(connID).monitor() == nil {
 		a.flash("Server activity is not available on this connection", true)
 		return
 	}
-	t := &MonitorTab{a: a, connID: connID, grid: newDataGrid(a), rates: map[string]float64{}}
+	t := &MonitorTab{a: a, connID: connID, grid: newDataGrid(a), repGrid: newDataGrid(a), rates: map[string]float64{}}
 	t.list.Axis = layout.Vertical
 	a.addTab(t)
 	t.refresh()
@@ -226,7 +249,7 @@ func (a *App) openMonitor(connID string) {
 func (t *MonitorTab) Title() string         { return t.a.connState(t.connID).name() + " · activity" }
 func (t *MonitorTab) Icon() *widget.Icon    { return icCluster }
 func (t *MonitorTab) ConnID() string        { return t.connID }
-func (t *MonitorTab) Focused(gtx C) bool    { return t.grid.Focused(gtx) }
+func (t *MonitorTab) Focused(gtx C) bool    { return t.grid.Focused(gtx) || t.repGrid.Focused(gtx) }
 func (t *MonitorTab) Dirty() string         { return "" }
 func (t *MonitorTab) State() prefs.TabState { return prefs.TabState{} }
 func (t *MonitorTab) Disconnected()         {}
@@ -235,11 +258,11 @@ func (t *MonitorTab) StatusInfo() string    { return fmt.Sprintf("%d operation(s
 
 func (t *MonitorTab) refresh() {
 	a := t.a
-	tools := a.connState(t.connID).docTools()
+	tools := a.connState(t.connID).monitor()
 	if tools == nil || t.loading {
 		return
 	}
-	t.loading = true
+	t.loading, t.tried = true, time.Now()
 	idle := t.idle
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -261,18 +284,79 @@ func (t *MonitorTab) refresh() {
 				dt := now.Sub(t.prevAt).Seconds()
 				for k, v := range st.Counters {
 					if dt > 0 {
-						t.rates[k] = (v - t.prev.Counters[k]) / dt
+						t.rates[k] = max(0, v-t.prev.Counters[k]) / dt // counters restart with the server
 					}
 				}
 			}
 			sort.Slice(ops, func(i, j int) bool { return ops[i].Seconds > ops[j].Seconds })
+			// the selection follows its operation, not its row
+			id, sel := "", t.grid.sel
+			if s, ok := t.grid.Selection(); ok && s.r1 < len(t.ops) {
+				id = t.ops[s.r1].ID
+			}
 			t.ops = ops
 			m := &sliceModel{cols: textCols("opid", "op", "namespace", "seconds", "client", "description", "command")}
+			if _, reports := t.reports(); len(reports) > 0 { // clients, not operations
+				m.cols = textCols("client id", "last command", "database", "idle (s)", "address", "name", "details")
+			}
 			m.cols[3].Kind = db.KindInt
 			for _, o := range ops {
 				m.rows = append(m.rows, []any{o.ID, o.Op, o.NS, o.Seconds, o.Client, o.Desc, o.Command})
 			}
 			t.grid.SetModel(m)
+			if id != "" {
+				if i := slices.IndexFunc(ops, func(o db.Operation) bool { return o.ID == id }); i >= 0 {
+					sel.r0, sel.r1 = i, i
+					t.grid.sel, t.grid.hasSel = sel, true
+				} else {
+					t.grid.hasSel = false
+				}
+			}
+		})
+	}()
+}
+
+func (t *MonitorTab) refreshTab() {
+	t.refresh()
+	t.loadReport()
+}
+
+// reports lists the other views of the tab.
+func (t *MonitorTab) reports() (db.ServerReports, []string) {
+	cs := t.a.connState(t.connID)
+	if cs.conn == nil {
+		return nil, nil
+	}
+	sr, ok := db.As[db.ServerReports](cs.conn)
+	if !ok {
+		return nil, nil
+	}
+	return sr, sr.ReportNames()
+}
+
+func (t *MonitorTab) loadReport() {
+	sr, names := t.reports()
+	view := t.view
+	if view == 0 || view > len(names) {
+		return
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		r, err := sr.Report(ctx, names[view-1])
+		t.a.post(func() {
+			if view != t.view {
+				return
+			}
+			t.report, t.repErr = r, err
+			m := &sliceModel{}
+			if err == nil {
+				m.cols = r.Columns
+				for _, row := range r.Rows {
+					m.rows = append(m.rows, row)
+				}
+			}
+			t.repGrid.SetModel(m)
 		})
 	}()
 }
@@ -284,11 +368,15 @@ func (t *MonitorTab) kill() {
 		a.flash("Select an operation first", false)
 		return
 	}
+	op := t.ops[sel.r1]
+	if k, ok := db.As[db.OperationKiller](a.connState(t.connID).conn); ok {
+		a.reviewRun(t.connID, strings.TrimSpace("Kill "+op.Client+" "+op.Desc), k.KillStatement(op.ID), "", t.refresh)
+		return
+	}
 	dl, ok := a.connState(t.connID).docLanguage()
 	if !ok {
 		return
 	}
-	op := t.ops[sel.r1]
 	stmt, err := dl.AdminStatement("killOp", db.ObjectRef{}, op.ID)
 	if err != nil {
 		a.flash(err.Error(), true)
@@ -313,13 +401,28 @@ func (t *MonitorTab) tiles() [][2]string {
 		return nil
 	}
 	up := time.Duration(st.Uptime) * time.Second
-	out := [][2]string{{"Server", "MongoDB " + st.Version}, {"Role", st.Role}, {"Uptime", up.String()}}
+	version := st.Version
+	if t.a.connState(t.connID).docTools() != nil {
+		version = "MongoDB " + version
+	}
+	out := [][2]string{{"Server", version}, {"Role", st.Role}, {"Uptime", up.String()}}
 	out = append(out, st.Gauges...)
 	for _, k := range [][2]string{{"insert", "Inserts"}, {"query", "Queries"}, {"update", "Updates"}, {"delete", "Deletes"},
 		{"getmore", "Get mores"}, {"command", "Commands"}} {
 		if v, ok := t.rates["ops."+k[0]]; ok {
 			out = append(out, [2]string{k[1], fmtRate(v)})
 		}
+	}
+	// counters named for people
+	var named []string
+	for k := range t.rates {
+		if !strings.Contains(k, ".") {
+			named = append(named, k)
+		}
+	}
+	sort.Strings(named)
+	for _, k := range named {
+		out = append(out, [2]string{k, fmtRate(t.rates[k])})
 	}
 	if v, ok := t.rates["net.bytesIn"]; ok {
 		out = append(out, [2]string{"Network in", db.HumanBytes(int64(v)) + "/s"})
@@ -342,7 +445,7 @@ func (t *MonitorTab) Layout(gtx C) D {
 	if t.killBtn.Clicked(gtx) {
 		t.kill()
 	}
-	if !t.paused && !t.loading && gtx.Now.Sub(t.at) > 2*time.Second {
+	if !t.paused && !t.loading && gtx.Now.Sub(t.tried) > 2*time.Second {
 		t.refresh()
 	}
 	if !t.paused {
@@ -365,7 +468,10 @@ func (t *MonitorTab) Layout(gtx C) D {
 							}
 							return pillButton(gtx, th, &t.pauseBtn, nil, label, pal.Text, pal.Hover)
 						}),
-						layout.Rigid(func(gtx C) D { return toggle(gtx, th, &t.idleBtn, "Idle connections", t.idle) }),
+						layout.Rigid(func(gtx C) D {
+							gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(150)) // toggles take the whole line
+							return toggle(gtx, th, &t.idleBtn, "Idle connections", t.idle)
+						}),
 						layout.Rigid(func(gtx C) D {
 							return pillButton(gtx, th, &t.killBtn, icStop, "Kill selected…", pal.Text, colorNRGBA{})
 						}),
@@ -383,13 +489,55 @@ func (t *MonitorTab) Layout(gtx C) D {
 			return inset(8).Layout(gtx, func(gtx C) D { return t.layoutTiles(gtx, th) })
 		}),
 		layout.Rigid(func(gtx C) D { return hline(gtx, pal.Border) }),
-		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Left: 10, Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
-				return lbl(gtx, th, fontSans, 12, pal.Text, fmt.Sprintf("Running operations (%d), longest first", len(t.ops)))
-			})
+		layout.Rigid(func(gtx C) D { return t.layoutViews(gtx, th) }),
+		layout.Flexed(1, func(gtx C) D {
+			if t.view > 0 {
+				return t.repGrid.Layout(gtx)
+			}
+			return t.grid.Layout(gtx)
 		}),
-		layout.Flexed(1, t.grid.Layout),
 	)
+}
+
+// layoutViews has the title of the table below, or the choice among the
+// tables of servers with more to tell.
+func (t *MonitorTab) layoutViews(gtx C, th *material.Theme) D {
+	_, names := t.reports()
+	ops := fmt.Sprintf("Running operations (%d), longest first", len(t.ops))
+	if len(names) > 0 {
+		ops = fmt.Sprintf("Clients (%d)", len(t.ops))
+	}
+	return layout.Inset{Left: 10, Right: 8, Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
+		if len(names) == 0 {
+			return lbl(gtx, th, fontSans, 12, pal.Text, ops)
+		}
+		labels := append([]string{ops}, names...)
+		if len(t.viewBtns) != len(labels) {
+			t.viewBtns = make([]widget.Clickable, len(labels))
+		}
+		for i := range t.viewBtns {
+			if t.viewBtns[i].Clicked(gtx) && t.view != i {
+				t.view, t.report, t.repErr = i, nil, nil
+				t.repGrid.SetModel(&sliceModel{})
+				t.loadReport()
+			}
+		}
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D { return segmented(gtx, th, t.viewBtns, labels, t.view) }),
+			layout.Rigid(layout.Spacer{Width: 10}.Layout),
+			layout.Flexed(1, func(gtx C) D {
+				switch {
+				case t.view == 0:
+					return D{}
+				case t.repErr != nil:
+					return t.a.tipLbl(gtx, "report", fontSans, 11.5, pal.Err, db.AsError(t.repErr).Error())
+				case t.report == nil:
+					return lbl(gtx, th, fontSans, 11.5, pal.TextDim, "Loading…")
+				}
+				return t.a.tipLbl(gtx, "report", fontSans, 11.5, pal.TextDim, t.report.Note)
+			}),
+		)
+	})
 }
 
 // layoutTiles draws the statistics in rows of tiles.

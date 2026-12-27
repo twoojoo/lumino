@@ -26,6 +26,7 @@ import (
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mysql"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/oracle"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/sqlite"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/trino"
 )

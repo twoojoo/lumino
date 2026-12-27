@@ -25,7 +25,7 @@ func (cs *connState) docTools() db.DocumentTools {
 	if cs.conn == nil {
 		return nil
 	}
-	t, _ := cs.conn.(db.DocumentTools)
+	t, _ := db.As[db.DocumentTools](cs.conn)
 	return t
 }
 
@@ -35,14 +35,19 @@ func (cs *connState) docLanguage() (db.DocumentLanguage, bool) {
 	return dl, ok
 }
 
-// runStatement runs one statement on a fresh session (read-only on
-// read-only connections) and drains its result.
-func runStatement(ctx context.Context, conn db.Conn, ro bool, stmt string) error {
+// runStatement runs one statement on a fresh session (in schema unless
+// empty, read-only on read-only connections) and drains its result.
+func runStatement(ctx context.Context, conn db.Conn, ro bool, schema, stmt string) error {
 	s, err := conn.Session(ctx)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	if schema != "" {
+		if err := s.SetCurrentSchema(ctx, schema); err != nil {
+			return err
+		}
+	}
 	if ro {
 		if err := s.SetReadOnly(ctx, true); err != nil && !errors.Is(err, db.ErrNotSupported) {
 			return err
@@ -69,6 +74,11 @@ func runStatement(ctx context.Context, conn db.Conn, ro bool, stmt string) error
 // on protected connections), then runs it; shown replaces the statement
 // in the review (passwords). done runs after success.
 func (a *App) reviewRun(connID, title, stmt, shown string, done func()) {
+	a.reviewRunIn(connID, "", title, stmt, shown, done)
+}
+
+// reviewRunIn is reviewRun with a current schema.
+func (a *App) reviewRunIn(connID, schema, title, stmt, shown string, done func()) {
 	cs := a.connState(connID)
 	lang := cs.language()
 	if k := lang.Classify(stmt); k.Modifies() && !a.allowMutation(connID, title) {
@@ -83,7 +93,7 @@ func (a *App) reviewRun(connID, title, stmt, shown string, done func()) {
 			a.do(title, func() error {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 				defer cancel()
-				return runStatement(ctx, conn, ro, stmt)
+				return runStatement(ctx, conn, ro, schema, stmt)
 			}, func() {
 				if done != nil {
 					done()

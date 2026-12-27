@@ -33,6 +33,7 @@ import (
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mysql"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/oracle"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/sqlite"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/trino"
 	"github.com/twoojoo/lumino/internal/db/dbtest"
@@ -51,7 +52,8 @@ type harness struct {
 	size image.Point
 	dir  string
 
-	scale float32 // pixels per dp (0 = 1)
+	scale float32       // pixels per dp (0 = 1)
+	wait  time.Duration // limit of waitFor (0 = 60s)
 }
 
 func devDir(p ...string) string {
@@ -132,7 +134,11 @@ func (h *harness) frame() {
 
 func (h *harness) waitFor(what string, cond func() bool) {
 	h.t.Helper()
-	deadline := time.Now().Add(60 * time.Second)
+	limit := h.wait
+	if limit == 0 {
+		limit = 60 * time.Second
+	}
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		h.frame()
 		if cond() {

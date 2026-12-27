@@ -15,6 +15,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/widget"
 
+	"github.com/twoojoo/lumino/internal/db"
 	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
@@ -103,7 +104,7 @@ var kindRank = map[string]int{"column": 6, "alias": 5, "table": 4, "view": 4, "s
 // the first ("_" and "." separate words).
 func wordStartMatch(l, p string) bool {
 	for i := 0; i < len(l); i++ {
-		if (l[i] == '_' || l[i] == '.') && strings.HasPrefix(l[i+1:], p) {
+		if (l[i] == '_' || l[i] == '.' || l[i] == ':') && strings.HasPrefix(l[i+1:], p) {
 			return true
 		}
 	}
@@ -131,8 +132,9 @@ func (e *CodeEditor) openCompletion(explicit, fuzzy bool) {
 	if e.Completer == nil || e.ReadOnly {
 		return
 	}
+	e.askedExplicit, e.askedFuzzy, e.askedAt, e.askedVer = explicit, fuzzy, e.caret, e.buf.version
 	line := e.buf.lines[e.caret.line]
-	start, _ := e.buf.wordAt(e.caret)
+	start, _ := e.compWord()
 	start.col = min(start.col, e.caret.col)
 	prefix := line[start.col:e.caret.col]
 	afterDot := start.col > 0 && line[start.col-1] == '.'
@@ -179,6 +181,38 @@ func (e *CodeEditor) openCompletion(explicit, fuzzy bool) {
 		nc.move(0)
 	}
 	e.comp = nc
+}
+
+// compWord is the word completed at the caret: languages completing whole
+// arguments (keys like user:1) have only spaces between them.
+func (e *CodeEditor) compWord() (tpos, tpos) {
+	if !e.wholeArgs() {
+		return e.buf.wordAt(e.caret)
+	}
+	line := e.buf.lines[e.caret.line]
+	col := min(e.caret.col, len(line))
+	end := col + len(line[col:])
+	if i := strings.IndexAny(line[col:], " \t"); i >= 0 {
+		end = col + i
+	}
+	return tpos{e.caret.line, col - len(argWord(line[:col]))}, tpos{e.caret.line, end}
+}
+
+// wholeArgs reports whether the language completes whole arguments.
+func (e *CodeEditor) wholeArgs() bool {
+	_, ok := e.lang.(db.ArgCompleter)
+	return ok
+}
+
+// argWord is the argument at the end of s.
+func argWord(s string) string { return s[strings.LastIndexAny(s, " \t\n")+1:] }
+
+// completionReady opens the popup with candidates that arrived later,
+// unless something changed meanwhile.
+func (e *CodeEditor) completionReady() {
+	if e.caret == e.askedAt && e.buf.version == e.askedVer {
+		e.openCompletion(e.askedExplicit, e.askedFuzzy)
+	}
 }
 
 // completableAt reports whether typing may open the popup: not on a
@@ -272,7 +306,7 @@ func (e *CodeEditor) acceptCompletion() bool {
 		}
 	}
 	e.comp = nil
-	_, end := e.buf.wordAt(e.caret)
+	_, end := e.compWord()
 	end.col = max(end.col, e.caret.col)
 	start := c.start
 	// an identifier typed after an opening quote: the quote is replaced too

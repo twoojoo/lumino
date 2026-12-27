@@ -31,6 +31,7 @@ import (
 	_ "github.com/twoojoo/lumino/internal/db/adapters/mysql"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/oracle"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/postgres"
+	_ "github.com/twoojoo/lumino/internal/db/adapters/redis"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/sqlite"
 	_ "github.com/twoojoo/lumino/internal/db/adapters/trino"
 )
@@ -167,7 +168,7 @@ func newSite(o Options) (*site, error) {
 		Description: "Free, native database IDE for PostgreSQL, MySQL, SQLite, SQL Server, Oracle, MongoDB, ClickHouse and more. No Electron, no JVM. Linux, Windows, macOS."}
 	home.jsonLD = []any{s.app(home, "", nil), s.website(), faqLD(homeFAQ)}
 	list := &Page{Path: "databases/", Template: "databases.html", Title: "Supported databases — Lumino DB",
-		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Cassandra, Trino and more.",
+		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Redis, Cassandra, Trino and more.",
 		Crumbs:      []Crumb{{"Databases", "databases/"}}}
 	list.jsonLD = []any{s.breadcrumbs(list)}
 	vs := &Page{Path: "lumino-vs-dbeaver/", Template: "dbeaver.html", Title: "Lumino vs DBeaver: a native, lighter DBeaver alternative",

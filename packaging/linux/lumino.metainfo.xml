@@ -12,7 +12,8 @@
     <p>
       Lumino is a fast, native desktop IDE for databases: PostgreSQL, MySQL,
       MariaDB, SQLite, SQL Server, Oracle, ClickHouse, CockroachDB, TiDB,
-      Firebird, MongoDB, Cassandra/ScyllaDB and Trino. SQL console with completion,
+      Firebird, MongoDB, Redis, Valkey, Dragonfly, Cassandra/ScyllaDB and Trino. SQL
+      console with completion,
       streaming result grids, table editing, DDL, SSH tunnels, TLS and an AI
       assistant with read-only tools.
     </p>
@@ -36,6 +37,7 @@
     <keyword>MySQL</keyword>
     <keyword>SQLite</keyword>
     <keyword>MongoDB</keyword>
+    <keyword>Redis</keyword>
     <keyword>DBeaver</keyword>
   </keywords>
 </component>
