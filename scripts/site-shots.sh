@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Screenshots of the website: rendered headless at 2x by the TestUISite*
 # tests (SQLite, and the disposable MongoDB of scripts/dbs), then cropped and
-# converted to WebP in internal/site/static/img. Needs ImageMagick.
+# converted to WebP in internal/site/static/img. Also the animation of the
+# README and the social preview of the repository (docs/img; GitHub takes the
+# latter only by hand: Settings → Social preview). Needs ImageMagick and ffmpeg.
 #   site-shots.sh <go build tags>
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -32,3 +34,11 @@ webp protected protected-detail -crop 914x590+662+142
 webp pipeline pipeline-detail -crop 2340x1240+540+80
 # link previews (og:image) don't all read WebP
 magick "$raw/console.png" -resize 50% -strip -define png:compression-level=9 "$out/console.png"
+
+# README animation
+docs=docs/img
+mkdir -p "$docs"
+ffmpeg -v error -y -f concat -i "$raw/demo.txt" -fps_mode vfr \
+  -vf "split[a][b];[a]palettegen=max_colors=128:stats_mode=full[p];[b][p]paletteuse=dither=none:diff_mode=rectangle" \
+  "$docs/demo.gif"
+./scripts/social-preview.sh

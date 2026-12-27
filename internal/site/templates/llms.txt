@@ -25,5 +25,5 @@
 
 ## Optional
 
-- [Releases and signature verification](https://github.com/twoojoo/lumino#verifying-a-download): packages, SHA256SUMS signed with ed25519
+- [Releases and signature verification](https://github.com/twoojoo/lumino/blob/main/docs/verifying-downloads.md): packages, SHA256SUMS signed with ed25519
 - [README]({{.Repo}}#readme): build from source, development

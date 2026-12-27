@@ -10,12 +10,15 @@ binary for Linux, Windows and macOS.
 [![release](https://img.shields.io/github/v/release/twoojoo/lumino?label=download)](https://github.com/twoojoo/lumino/releases/latest)
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)
 
-**Website: [twoojoo.github.io/lumino](https://twoojoo.github.io/lumino/)**
+**[Website](https://twoojoo.github.io/lumino/)** · **[Download](https://twoojoo.github.io/lumino/download/)** · **[Databases](#databases)** · **[Features](#features)**
+
+![Lumino: a query written with completion, a scroll through a table of a million rows, and a cell edit with its SQL review](docs/img/demo.gif)
 
 ## Databases
 
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-Cassandra / ScyllaDB and Trino — all with pure-Go drivers, all covered by the same conformance suite.
+MongoDB, FerretDB, Cassandra / ScyllaDB and Trino — all with built-in pure-Go drivers, all covered by
+automated conformance tests.
 
 ## Features
 
@@ -34,9 +37,17 @@ Cassandra / ScyllaDB and Trino — all with pure-Go drivers, all covered by the 
 - **Table view**: server-side `WHERE` and `ORDER BY`, inline editing with insert/update/delete, review
   of the generated SQL, transactional save, structure (columns, indexes, keys, constraints, triggers)
   and DDL.
+- **MongoDB**: mongosh console with JavaScript, table/tree/JSON views, document editing that keeps BSON
+  types, aggregation pipeline builder with live preview, explain, index advisor and change streams.
 - **Assistant**: Anthropic or any OpenAI-compatible provider (Ollama included); reads the schema,
   samples rows with sensitive columns redacted, runs read-only queries, proposes SQL you insert yourself.
 - Ayu themes (dark, mirage, light), desktop notifications for long queries, signed self-updates.
+
+| Review the SQL before saving | MongoDB pipeline builder |
+|---|---|
+| ![Inline edits of a table and the generated SQL to review](internal/site/static/img/review-1x.webp) | ![Aggregation pipeline builder with a live preview](internal/site/static/img/pipeline-detail.webp) |
+| **Table data with pending edits** | **Light theme** |
+| ![Table view with pending edits](internal/site/static/img/table-1x.webp) | ![SQL console in the light theme](internal/site/static/img/light.webp) |
 
 ## Install
 
@@ -66,28 +77,7 @@ Lumino updates itself (Preferences → Updates) and installs only releases whose
 the Lumino release key; for `.deb`/`.rpm` installs the system asks for the administrator password.
 Third-party licenses: `THIRD_PARTY_NOTICES.txt` in every package and release.
 
-### Verifying a download
-
-`SHA256SUMS.txt` lists the checksum of every file and is signed with the Lumino release key
-(ed25519, `SHA256SUMS.txt.sig`, base64). Public key:
-
-```
-CK1TEM6TZg/WTFIoj/e46uM9J5TtSx7RFQ5P6fUXFGE=
-```
-
-The self-updater refuses any file that doesn't match a checksum signed with this key. The install
-scripts refuse any file that doesn't match its checksum; `install.sh` also verifies this
-signature when OpenSSL 3 is available (not with the LibreSSL of macOS), `install.ps1` doesn't. To check by
-hand: `sha256sum -c SHA256SUMS.txt --ignore-missing`, then verify the signature with any ed25519
-tool, e.g. in Python with `cryptography`:
-
-```python
-import base64
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-key = Ed25519PublicKey.from_public_bytes(base64.b64decode("CK1TEM6TZg/WTFIoj/e46uM9J5TtSx7RFQ5P6fUXFGE="))
-key.verify(base64.b64decode(open("SHA256SUMS.txt.sig").read()), open("SHA256SUMS.txt", "rb").read())
-print("signature ok")
-```
+To check a package by hand, see [Verifying a download](docs/verifying-downloads.md).
 
 ### Building from source
 
@@ -114,7 +104,7 @@ an open cursor instead of loading them into memory.
 
 **Which databases does it support?**
 PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird,
-Cassandra / ScyllaDB and Trino. No external drivers or client libraries to install.
+MongoDB, FerretDB, Cassandra / ScyllaDB and Trino. No external drivers or client libraries to install.
 
 **Can I use it safely on production databases?**
 Connections can be marked read-only (writes are blocked) or protected: every write asks for
@@ -139,6 +129,8 @@ make site       # website (GitHub Pages) in dist/site; make site-shots renews it
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) to send changes and [SECURITY.md](SECURITY.md) to report a
 vulnerability.
+
+If Lumino is useful to you, a star helps other people find it.
 
 ## License
 
