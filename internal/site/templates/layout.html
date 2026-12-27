@@ -29,7 +29,7 @@
 <body>
 <a class="skip" href="#main">Skip to content</a>
 <header class="top"><div class="wrap">
-  <a class="brand" href="{{rel ""}}"><img src="{{rel "img/logo-64.png"}}" width="32" height="32" alt=""> Lumino</a>
+  <a class="brand" href="{{rel ""}}"><picture><source srcset="{{rel "img/lumino-on-light.svg"}}" media="(prefers-color-scheme: light)"><img src="{{rel "img/lumino-on-dark.svg"}}" width="145" height="36" alt="Lumino"></picture></a>
   <nav aria-label="Main">
     <button type="button" popovertarget="db-menu">Databases</button>
     <a href="{{rel "lumino-vs-dbeaver/"}}">vs DBeaver</a>
@@ -47,7 +47,7 @@
 {{template "content" .}}
 </main>
 <footer><div class="wrap">
-  <p class="brand"><img src="{{rel "img/logo-64.png"}}" width="32" height="32" alt=""> Lumino</p>
+  <p class="brand"><picture><source srcset="{{rel "img/lumino-on-light.svg"}}" media="(prefers-color-scheme: light)"><img src="{{rel "img/lumino-on-dark.svg"}}" width="145" height="36" alt="Lumino"></picture></p>
   <ul>
     <li><a href="{{rel "download/"}}">Download</a></li>
     <li><a href="{{.Repo}}">Source code</a></li>

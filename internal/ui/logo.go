@@ -17,9 +17,15 @@ import (
 //go:embed assets/logo.png
 var logoPNG []byte
 
+// logoSmallPNG is the simplified drawing, readable at logoSmallMax px and less.
+//
+//go:embed assets/logo-small.png
+var logoSmallPNG []byte
+
+const logoSmallMax = 32
+
 var (
 	logoMx    sync.Mutex
-	logoSrc   image.Image
 	logoSizes = map[int]paint.ImageOp{} // by pixel size
 )
 
@@ -32,15 +38,16 @@ func logoAt(px int) paint.ImageOp {
 	if op, ok := logoSizes[px]; ok {
 		return op
 	}
-	if logoSrc == nil {
-		img, err := png.Decode(bytes.NewReader(logoPNG))
-		if err != nil {
-			img = image.NewNRGBA(image.Rect(0, 0, 1, 1))
-		}
-		logoSrc = img
+	b := logoPNG
+	if px <= logoSmallMax {
+		b = logoSmallPNG
+	}
+	src, err := png.Decode(bytes.NewReader(b))
+	if err != nil {
+		src = image.NewNRGBA(image.Rect(0, 0, 1, 1))
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, px, px))
-	draw.CatmullRom.Scale(dst, dst.Rect, logoSrc, logoSrc.Bounds(), draw.Src, nil)
+	draw.CatmullRom.Scale(dst, dst.Rect, src, src.Bounds(), draw.Src, nil)
 	op := paint.NewImageOp(dst)
 	logoSizes[px] = op
 	return op

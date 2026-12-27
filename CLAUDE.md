@@ -91,5 +91,6 @@ driver-neutral database API with one adapter per database.
   `package.go`, pkexec → `/usr/lib/lumino/lumino-update` → `lumino --install-package` as root, which verifies
   everything again; where that can't work the dialog opens the download page.
 - Packages are published as GitHub releases of this repo (`twoojoo/lumino`, tag `v*` → CI job `release`).
-- `make package-linux|windows|macos`, icons from `packaging/logo-source.png` (imported from an artwork
-  with `go run ./scripts/logogen -src art.png`, then `make icons`: package icons, UI logo, website logo/favicon).
+- `make package-linux|windows|macos`, icons from `packaging/logo-source.svg` and, for 32 px and less,
+  `logo-source-small.svg`; wordmark in `docs/img/wordmark` (letters outlined from Nunito, OFL). After editing the SVGs:
+  `scripts/logo-render.sh` (PNGs, headless Chromium), then `make icons` (package icons, UI logos, website logo/favicon/wordmark).

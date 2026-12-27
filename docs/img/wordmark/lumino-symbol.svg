@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Lumino">
+<title>Lumino</title>
+<defs>
+<linearGradient id="d" gradientUnits="userSpaceOnUse" x1="232.0" y1="0" x2="792.0" y2="0"><stop stop-color="#ffd873"/><stop offset=".5" stop-color="#fdc244"/><stop offset="1" stop-color="#f2a02a"/></linearGradient>
+<linearGradient id="f" gradientUnits="userSpaceOnUse" x1="0" y1="-118" x2="0" y2="0"><stop stop-color="#f7942a"/><stop offset="1" stop-color="#ffcc4d"/></linearGradient>
+</defs>
+
+<g fill="url(#d)" stroke="url(#d)" stroke-width="60" stroke-linejoin="round"><path d="M262.0 506.0a250.0 56.0 0 0 1 500.0 0v67.0c-105.0 67.2 -395.0 67.2 -500.0 0Z"/><path d="M262.0 669.0c105.0 67.2 395.0 67.2 500.0 0v67.0c-105.0 67.2 -395.0 67.2 -500.0 0Z"/><path d="M262.0 832.0c105.0 67.2 395.0 67.2 500.0 0v67.0c-105.0 67.2 -395.0 67.2 -500.0 0Z"/></g>
+<ellipse cx="512" cy="506.0" rx="250.0" ry="56.0" fill="#fff0b8"/>
+<g transform="translate(582 392) rotate(-30) scale(3.05 3.355)"><path fill="url(#f)" stroke="url(#f)" stroke-width="8" stroke-linejoin="round" d="M0-6C-20-6-33-20-33-39C-33-68-8-80-4-112C20-94 33-68 33-40C33-20 20-6 0-6Z"/><path fill="#fff0b8" stroke="#fff0b8" stroke-width="5" stroke-linejoin="round" d="M1-15C-9-15-15-22-15-31C-15-45-2-52 1-67C12-57 17-45 17-31C17-22 10-15 1-15Z"/></g>
+</svg>
