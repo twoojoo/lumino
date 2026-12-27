@@ -454,6 +454,9 @@ func (d *keyDetail) save() {
 		return
 	}
 	e := db.KeyEdit{Key: d.key, Type: d.typ.Name, Create: d.create, Ops: d.ops()}
+	if !d.create {
+		e.Rev = d.info.Rev
+	}
 	if err := d.check(e.Ops); err != nil {
 		d.a.flash(err.Error(), true)
 		return
@@ -539,7 +542,7 @@ func (d *keyDetail) editTTL() {
 		if err != nil {
 			return err
 		}
-		d.review("Change the expiration of "+d.display(), db.KeyEdit{Key: d.key, Type: d.info.Type, TTL: &ttl}, func() { d.open(d.key) })
+		d.review("Change the expiration of "+d.display(), db.KeyEdit{Key: d.key, Type: d.info.Type, TTL: &ttl, Rev: d.info.Rev}, func() { d.open(d.key) })
 		return nil
 	}, plainField("Expires in (empty = never)", "90s, 15m, 36h, 7d…", cur, false))
 	d.a.overlay = f
@@ -576,7 +579,7 @@ func (d *keyDetail) rename() {
 		if v[0] == "" || v[0] == old {
 			return errors.New("type another name")
 		}
-		d.review("Rename "+d.display(), db.KeyEdit{Key: old, Type: d.info.Type, Rename: v[0]}, func() {
+		d.review("Rename "+d.display(), db.KeyEdit{Key: old, Type: d.info.Type, Rename: v[0], Rev: d.info.Rev}, func() {
 			d.t.removed(old)
 			d.t.showKey(v[0])
 		})

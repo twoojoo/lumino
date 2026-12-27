@@ -26,7 +26,7 @@ var (
 
 func (*conn) LogTraits() db.LogTraits {
 	return db.LogTraits{
-		Consumer: "consumer", Subjects: true,
+		Consumer: "consumer", Subjects: true, Control: []string{"Nats-", "KV-"},
 		NoPending: "The server tells how many messages wait for an acknowledgement, not which ones.",
 		Ops:       []string{"purge", "pauseConsumer", "resumeConsumer"},
 		Missing:   []string{"ack"},

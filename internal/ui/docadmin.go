@@ -36,38 +36,39 @@ func (cs *connState) docLanguage() (db.DocumentLanguage, bool) {
 }
 
 // runStatement runs one statement on a fresh session (in schema unless
-// empty, read-only on read-only connections) and drains its result.
-func runStatement(ctx context.Context, conn db.Conn, ro bool, schema, stmt string) error {
+// empty, read-only on read-only connections), drains its result and returns
+// what the database said.
+func runStatement(ctx context.Context, conn db.Conn, ro bool, schema, stmt string) ([]string, error) {
 	s, err := conn.Session(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer s.Close()
 	if schema != "" {
 		if err := s.SetCurrentSchema(ctx, schema); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if ro {
 		if err := s.SetReadOnly(ctx, true); err != nil && !errors.Is(err, db.ErrNotSupported) {
-			return err
+			return nil, err
 		}
 	}
 	res, err := s.Execute(ctx, stmt)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer res.Close()
 	for res.Columns() != nil {
 		_, more, err := res.Fetch(ctx, 1000)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !more {
 			break
 		}
 	}
-	return nil
+	return res.Messages(), nil
 }
 
 // reviewRun shows a management statement for review (typed confirmation
@@ -79,7 +80,7 @@ func (a *App) reviewRun(connID, title, stmt, shown string, done func()) {
 
 // reviewRunIn is reviewRun with a current schema.
 func (a *App) reviewRunIn(connID, schema, title, stmt, shown string, done func()) {
-	a.reviewRunOr(connID, schema, title, stmt, shown, done, nil)
+	a.reviewRunWith(connID, schema, title, stmt, runHooks{shown: shown, done: done})
 }
 
 // sessionSchema is the schema of the sessions of a view: key spaces and
@@ -91,36 +92,64 @@ func (a *App) sessionSchema(connID, schema string) string {
 	return schema
 }
 
-// reviewRunOr is reviewRunIn telling the failures to failed (nil = only
-// the status line).
-func (a *App) reviewRunOr(connID, schema, title, stmt, shown string, done func(), failed func(error)) {
+// runHooks is what happens around a reviewed statement; all are optional.
+type runHooks struct {
+	shown string // instead of the statement (passwords)
+	// before runs just before the statement, in the background: an error
+	// stops it.
+	before    func(ctx context.Context, conn db.Conn) error
+	done      func()
+	failed    func(error)
+	cancelled func() // the user went back
+}
+
+// reviewRunWith is reviewRunIn for dialogs that come back when the
+// statement doesn't run.
+func (a *App) reviewRunWith(connID, schema, title, stmt string, h runHooks) {
 	schema = a.sessionSchema(connID, schema)
 	cs := a.connState(connID)
 	lang := cs.language()
 	if k := lang.Classify(stmt); k.Modifies() && !a.allowMutation(connID, title) {
 		return
 	}
+	shown := h.shown
 	if shown == "" {
 		shown = stmt
 	}
-	a.overlay = newSQLReview(a, connID, title, lang.Terminate(shown)+"\n", "", 1, func() {
+	rev := newSQLReview(a, connID, title, lang.Terminate(shown)+"\n", "", 1, func() {
 		a.connectOr(connID, func(cs *connState) {
 			conn, ro := cs.conn, a.connReadOnly(connID)
-			a.do(title, func() error {
+			var said []string
+			a.do(title, func() (err error) {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 				defer cancel()
-				err := runStatement(ctx, conn, ro, schema, stmt)
-				if err != nil && failed != nil {
-					a.post(func() { failed(err) })
+				if h.before != nil {
+					err = h.before(ctx, conn)
+				}
+				if err == nil {
+					said, err = runStatement(ctx, conn, ro, schema, stmt)
+				}
+				if err != nil && h.failed != nil {
+					a.post(func() { h.failed(err) })
 				}
 				return err
 			}, func() {
-				if done != nil {
-					done()
+				if len(said) > 0 && said[0] != "" { // "already stored…" isn't just "done"
+					a.flash(title+" — "+said[0], false)
+				}
+				if h.done != nil {
+					h.done()
 				}
 			})
-		}, func(err error) { a.flash(err.Error(), true) })
+		}, func(err error) {
+			a.flash(err.Error(), true)
+			if h.failed != nil {
+				h.failed(err)
+			}
+		})
 	})
+	rev.onCancel = h.cancelled
+	a.overlay = rev
 }
 
 // queryDocs reads the documents of a read statement on a fresh session.

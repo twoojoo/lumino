@@ -194,6 +194,9 @@ type LogTraits struct {
 	Subjects bool
 	// NoPending: LogPending can't list the messages; the reason.
 	NoPending string
+	// Control are prefixes of headers that mean something to the server: not
+	// repeated when a message is written from another one.
+	Control []string
 	// Ops are the statements of LogStatement available besides the basic
 	// ones or instead of them: purge (subject, up to position, messages to
 	// keep), pauseConsumer (name, until), resumeConsumer (name).

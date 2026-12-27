@@ -207,7 +207,7 @@ func (t *KeysTab) Disconnected() {
 	t.stopFinding()
 	t.detail.disconnected()
 }
-func (t *KeysTab) Dispose()    { t.Disconnected() }
+func (t *KeysTab) Dispose()    { t.forgetScan(t.cursor); t.Disconnected() }
 func (t *KeysTab) refreshTab() { t.search(t.pattern.Text()) }
 func (t *KeysTab) saveTab()    { t.detail.save() }
 func (t *KeysTab) stopFinding() {
@@ -229,7 +229,19 @@ func (t *KeysTab) stopTab() {
 	}
 }
 
+// forgetScan tells the server that nobody goes on with a scan.
+func (t *KeysTab) forgetScan(cursor string) {
+	cs := t.a.connState(t.connID)
+	if cursor == "" || cs.conn == nil {
+		return
+	}
+	if e, ok := db.As[db.KeyScanEnder](cs.conn); ok {
+		go e.EndScan(cursor)
+	}
+}
+
 func (t *KeysTab) reset() {
+	t.forgetScan(t.cursor)
 	t.keys, t.cursor, t.finished, t.scanned, t.err = map[string]*keyEntry{}, "", false, 0, nil
 	t.sel, t.stale, t.all = map[string]bool{}, true, false
 	t.list.Position = layout.Position{}
@@ -293,6 +305,9 @@ func (t *KeysTab) scan(all bool) {
 				at := time.Now()
 				a.post(func() {
 					if gen != t.gen {
+						// these keys aren't listed: going on from the cursor
+						// before must find them again
+						t.forgetScan(p.Cursor)
 						return
 					}
 					for _, k := range p.Keys {
@@ -545,13 +560,18 @@ func (t *KeysTab) reveal(k string) {
 }
 
 // showKey lists and opens a key (from another view).
-func (t *KeysTab) showKey(k string) {
+func (t *KeysTab) showKey(k string) { t.showThen(k, func() {}) }
+
+// showThen goes on with then, unless the user keeps the unsaved changes of
+// another key.
+func (t *KeysTab) showThen(k string, then func()) {
 	t.detail.leave(func() {
 		if t.keys[k] == nil {
 			t.keys[k] = &keyEntry{db.KeyInfo{Key: k, TTL: db.NoTTL, Size: -1}, time.Now()}
 		}
 		t.reveal(k)
 		t.detail.open(k)
+		then()
 	})
 }
 
@@ -724,7 +744,7 @@ func (t *KeysTab) contextMenu(l keyLine) {
 			add(icLogs, "Messages", false, func() { a.openLog(t.connID, t.schema, k) })
 		}
 		if _, ok := db.As[db.KeyHistorian](a.connState(t.connID).conn); ok {
-			add(icHistory, "History", false, func() { t.showKey(k); t.detail.showHistory() })
+			add(icHistory, "History", false, func() { t.showThen(k, t.detail.showHistory) })
 		}
 		add(icCopyText, "Copy name", false, func() { a.copyLater(k) })
 		if !ro {

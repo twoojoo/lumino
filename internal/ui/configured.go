@@ -130,6 +130,7 @@ type ConfigDialog struct {
 	hint             string
 	err              string
 	loading, done    bool
+	again            bool // "Read again" was clicked with unsaved changes
 	then             func()
 	ok, canc, reload widget.Clickable
 	d                dialog
@@ -171,7 +172,7 @@ func (c *ConfigDialog) load() {
 	if ca == nil || c.loading {
 		return
 	}
-	c.loading, c.err = true, ""
+	c.loading, c.err, c.again = true, "", false
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -214,8 +215,35 @@ func (c *ConfigDialog) apply() {
 		c.err = err.Error()
 		return
 	}
+	if !a.allowMutation(c.connID, title) {
+		return
+	}
 	c.err, c.done = "", true
-	a.reviewRunOr(c.connID, "", title, st, "", func() {
+	back := func(why string) {
+		c.err, c.done = why, false
+		if a.overlay == nil {
+			a.overlay = c
+		} else {
+			a.pushOverlay(c)
+		}
+	}
+	h := runHooks{failed: func(err error) { back(db.AsError(err).Error()) }}
+	h.cancelled = func() { c.done, a.overlay = false, c }
+	if c.info != nil { // the statement replaces the configuration whole
+		seen, kind, parent := c.info.Config, c.kind, c.parent
+		h.before = func(ctx context.Context, conn db.Conn) error {
+			ca, ok := db.As[db.ConfigAdmin](conn)
+			if !ok {
+				return db.ErrNotSupported
+			}
+			now, err := ca.ReadConfig(ctx, kind, parent, name)
+			if err == nil && now.Config != seen {
+				err = errors.New("another client changed the configuration since it was read: nothing was written (copy your changes, then read it again)")
+			}
+			return err
+		}
+	}
+	h.done = func() {
 		if c.kind != db.ConfigConsumer {
 			a.connState(c.connID).refreshSchema(metaKey{})
 			// the open views show what they can do now
@@ -228,10 +256,17 @@ func (c *ConfigDialog) apply() {
 		if c.then != nil {
 			c.then()
 		}
-	}, func(err error) {
-		c.err, c.done = db.AsError(err).Error(), false
-		a.pushOverlay(c)
-	})
+	}
+	a.reviewRunWith(c.connID, "", title, st, h)
+}
+
+// reread asks before losing what was typed.
+func (c *ConfigDialog) reread() {
+	if !c.again && c.code.Text() != c.was {
+		c.again = true
+		return
+	}
+	c.load()
 }
 
 func (c *ConfigDialog) Layout(gtx C) D {
@@ -243,7 +278,7 @@ func (c *ConfigDialog) Layout(gtx C) D {
 		c.apply()
 	}
 	if c.reload.Clicked(gtx) {
-		c.load()
+		c.reread()
 	}
 	title := "New " + configNames[c.kind]
 	if c.name != "" {
@@ -292,6 +327,9 @@ func (c *ConfigDialog) Layout(gtx C) D {
 	}, footerButtons(func(gtx C) D {
 		if c.name == "" {
 			return D{}
+		}
+		if c.again {
+			return pillButton(gtx, th, &c.reload, icRefresh, "Discard changes and read again", pal.Warn, pal.Hover)
 		}
 		return pillButton(gtx, th, &c.reload, icRefresh, "Read again", pal.Text, pal.Hover)
 	},

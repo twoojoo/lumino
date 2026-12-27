@@ -146,6 +146,7 @@ func (m *msgList) add(msgs []db.Message) {
 		}
 	}
 	added := len(m.shown) - was
+	k := 0 // rows that go away
 	x := max(len(m.msgs)-maxMessages, 0)
 	for i := range x {
 		m.bytes -= msgSize(&m.msgs[i])
@@ -161,7 +162,6 @@ func (m *msgList) add(msgs []db.Message) {
 		m.msgs = append([]db.Message(nil), m.msgs[x:]...)
 		m.first += x
 		m.dropped += x
-		k := 0
 		for k < len(m.shown) && m.shown[k] < m.first {
 			k++
 		}
@@ -180,6 +180,16 @@ func (m *msgList) add(msgs []db.Message) {
 		m.grid.sel.r1 += added
 		if m.grid.scrollY > 0 {
 			m.grid.scrollY += added * m.grid.rowH
+		}
+	}
+	if s := m.grid.sel.norm(); m.grid.hasSel && k > 0 { // the oldest rows went away
+		if !m.newest {
+			m.grid.sel.r0 -= k
+			m.grid.sel.r1 -= k
+			s = m.grid.sel.norm()
+		}
+		if s.r0 < 0 || s.r1 >= len(m.shown) {
+			m.grid.hasSel = false // not another message
 		}
 	}
 	if was < 30 && added > 0 && !m.grid.resized {
@@ -311,9 +321,11 @@ type feed struct {
 func (f *feed) push(m db.Message) {
 	f.mx.Lock()
 	defer f.mx.Unlock()
-	f.buf = append(f.buf, m)
-	f.size += msgSize(&m)
 	f.lost += int(m.Lost)
+	if notice := m.ID == "" && m.Subject == "" && m.Payload == nil; !notice {
+		f.buf = append(f.buf, m)
+		f.size += msgSize(&m)
+	}
 	for len(f.buf) > maxMessages || f.size > maxMsgBytes && len(f.buf) > 1 {
 		f.lost++
 		f.size -= msgSize(&f.buf[0])
@@ -363,15 +375,19 @@ type LogTab struct {
 	follow          context.CancelFunc
 	live            bool // following, and the position is set
 
-	view      int // 0 messages, 1 consumers
-	groups    []db.LogConsumer
-	pend      []db.PendingMessage
-	groupSel  string
-	groupGrid *DataGrid
-	pendGrid  *DataGrid
-	groupErr  error
-	info      *db.ConfigInfo // of the consumer, when NoPending
-	infoErr   error
+	view       int // 0 messages, 1 consumers
+	groups     []db.LogConsumer
+	pend       []db.PendingMessage
+	groupSel   string
+	groupGen   int
+	infoGen    int
+	infoOf     string // consumer of info
+	followNext bool   // once the read is over
+	groupGrid  *DataGrid
+	pendGrid   *DataGrid
+	groupErr   error
+	info       *db.ConfigInfo // of the consumer, when NoPending
+	infoErr    error
 
 	viewBtn, orderBtn                                         [2]widget.Clickable
 	readBtn, followBtn, pubBtn, delBtn, trimBtn, valBtn       widget.Clickable
@@ -470,9 +486,15 @@ func (t *LogTab) Focused(gtx C) bool {
 }
 func (t *LogTab) Dirty() string         { return "" }
 func (t *LogTab) State() prefs.TabState { return prefs.TabState{} }
-func (t *LogTab) Disconnected()         { t.gen++; t.loading = false; t.unfollow() }
-func (t *LogTab) Dispose()              { t.Disconnected() }
-func (t *LogTab) stopTab()              { t.unfollow() }
+func (t *LogTab) Disconnected() {
+	t.gen++
+	t.groupGen++
+	t.infoGen++
+	t.loading = false
+	t.unfollow()
+}
+func (t *LogTab) Dispose() { t.Disconnected() }
+func (t *LogTab) stopTab() { t.unfollow() }
 func (t *LogTab) StatusInfo() string {
 	return fmt.Sprintf("%s · %d message(s)", t.display(), len(t.list.msgs))
 }
@@ -489,7 +511,7 @@ func (t *LogTab) unfollow() {
 		t.follow()
 		t.follow = nil
 	}
-	t.live = false
+	t.live, t.followNext = false, false
 }
 
 func (t *LogTab) read() {
@@ -525,6 +547,10 @@ func (t *LogTab) read() {
 			}
 			t.more = more
 			t.list.set(msgs)
+			if t.followNext {
+				t.followNext = false
+				t.startFollow()
+			}
 		})
 	}()
 }
@@ -534,6 +560,10 @@ func (t *LogTab) startFollow() {
 	a := t.a
 	ml := a.messageLog(t.connID)
 	if ml == nil || t.follow != nil {
+		return
+	}
+	if t.loading { // its result would replace the messages followed
+		t.followNext = true
 		return
 	}
 	t.list.newest = true
@@ -571,11 +601,16 @@ func (t *LogTab) loadGroups() {
 		return
 	}
 	tr := a.logTraits(t.connID)
+	t.groupGen++
+	gen := t.groupGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		g, err := ml.LogConsumers(ctx, t.schema, t.log)
 		a.post(func() {
+			if gen != t.groupGen {
+				return
+			}
 			t.groups, t.groupErr = g, err
 			m := &sliceModel{cols: textCols("group", "consumers", "pending", "not delivered yet", "last delivered")}
 			for i := 1; i < 4; i++ {
@@ -599,7 +634,11 @@ func (t *LogTab) loadGroups() {
 				m.rows = append(m.rows, []any{x.Name, x.Consumers, x.Pending, lag, x.Position})
 			}
 			t.groupGrid.SetModel(m)
-			if !slices.ContainsFunc(g, func(x db.LogConsumer) bool { return x.Name == t.groupSel }) {
+			if i := slices.IndexFunc(g, func(x db.LogConsumer) bool { return x.Name == t.groupSel }); i >= 0 {
+				if s, ok := t.groupGrid.Selection(); !ok || s.r1 != i { // the same one, on another row
+					t.groupGrid.SelectCell(i, s.c0)
+				}
+			} else {
 				t.groupSel = ""
 				if len(g) > 0 {
 					t.groupSel = g[0].Name
@@ -650,8 +689,12 @@ func (t *LogTab) loadPending() {
 // listed.
 func (t *LogTab) loadInfo() {
 	a, ca, g := t.a, t.a.configAdmin(t.connID), t.groupSel
+	t.infoGen++
+	gen := t.infoGen
+	if t.infoOf != g || ca == nil {
+		t.info, t.infoErr, t.infoOf = nil, nil, g
+	}
 	if ca == nil || g == "" {
-		t.info, t.infoErr = nil, nil
 		return
 	}
 	go func() {
@@ -659,7 +702,7 @@ func (t *LogTab) loadInfo() {
 		defer cancel()
 		info, err := ca.ReadConfig(ctx, db.ConfigConsumer, t.log, g)
 		a.post(func() {
-			if g == t.groupSel {
+			if gen == t.infoGen {
 				t.info, t.infoErr = info, err
 			}
 		})
@@ -707,17 +750,13 @@ func (t *LogTab) publish() {
 		if _, text := m.Payload.(string); !text || msgSize(&m) > 64<<10 {
 			m.Payload = ""
 		}
-		a.messageDialog(t.connID, "Publish to "+t.display(), "The server confirms that a stream stored the message.", m, func(m db.Message) error {
-			p, ok := db.As[db.MessagePublisher](a.connState(t.connID).conn)
-			if !ok {
-				return db.ErrNotSupported
-			}
-			st, err := p.MessageStatement(m, true)
-			if err == nil {
-				a.reviewRunIn(t.connID, t.schema, "Publish on "+m.Subject, st, "", t.changed)
-			}
-			return err
+		// a repeated id would be dropped as a duplicate, a rollup would delete
+		m.Headers = slices.DeleteFunc(slices.Clone(m.Headers), func(h [2]string) bool {
+			return slices.ContainsFunc(a.logTraits(t.connID).Control, func(pre string) bool {
+				return len(h[0]) >= len(pre) && strings.EqualFold(h[0][:len(pre)], pre)
+			})
 		})
+		t.publishDialog(m, "")
 		return
 	}
 	last := `{"field": "value"}`
@@ -730,6 +769,31 @@ func (t *LogTab) publish() {
 		func(v []string) error { return t.run("Add a message", t.changed, "publish", v[0]) }, multiField("Message", last))
 	f.fields[0].code.setJSON()
 	t.a.overlay = f
+}
+
+// publishDialog edits a message to publish; it comes back with it when it
+// isn't published.
+func (t *LogTab) publishDialog(m db.Message, why string) {
+	a := t.a
+	f := a.newMessageDialog("Publish to "+t.display(), "The server confirms that a stream stored the message.", m, func(m db.Message) error {
+		p, ok := db.As[db.MessagePublisher](a.connState(t.connID).conn)
+		if !ok {
+			return db.ErrNotSupported
+		}
+		st, err := p.MessageStatement(m, true)
+		if err == nil {
+			a.reviewRunWith(t.connID, t.schema, "Publish on "+m.Subject, st, runHooks{done: t.changed, cancelled: func() { t.publishDialog(m, "") },
+				failed: func(err error) { t.publishDialog(m, db.AsError(err).Error()) }})
+		}
+		return err
+	})
+	f.err = why
+	switch {
+	case why != "" && a.overlay != nil:
+		a.pushOverlay(f)
+	default:
+		a.overlay = f
+	}
 }
 
 func (t *LogTab) deleteSelected() {
@@ -966,7 +1030,7 @@ func (t *LogTab) layoutMessages(gtx C) D {
 	case t.follow != nil:
 		status, sc = fmt.Sprintf("Live: new messages appear as they are added. %d listed.", len(t.list.msgs)), pal.Ok
 		if t.lost > 0 {
-			status += fmt.Sprintf(" %d came too fast to be shown.", t.lost)
+			status += fmt.Sprintf(" %d could not be shown: they came too fast, or were removed first.", t.lost)
 		}
 	case t.loading:
 		status = "Loading…"
@@ -1188,7 +1252,7 @@ func parseHeaders(s string) ([][2]string, error) {
 }
 
 // messageDialog writes a message with its headers.
-func (a *App) messageDialog(connID, title, note string, m db.Message, submit func(db.Message) error) *FormDialog {
+func (a *App) newMessageDialog(title, note string, m db.Message, submit func(db.Message) error) *FormDialog {
 	payload, _ := m.Payload.(string)
 	f := newFormDialog(a, db.GenericSQL, title, note, func(v []string) error {
 		h, err := parseHeaders(v[1])
@@ -1207,7 +1271,6 @@ func (a *App) messageDialog(connID, title, note string, m db.Message, submit fun
 	} else {
 		f.fields[2].code.setPlain()
 	}
-	a.overlay = f
 	return f
 }
 
@@ -1439,8 +1502,8 @@ func (t *LiveTab) request(wait time.Duration, limit int) {
 		send()
 		return
 	}
-	c := newConfirm(a, "Send the request?", "A request is a message published on "+m.Subject+": what it does depends on who receives it.", false, func(bool) { send() })
-	c.okLabel, c.prodCtx = "Send", a.connState(t.connID).name()
+	c := newConfirm(a, "Send the request?", "A request is a message published on "+m.Subject+": what it does depends on who receives it. The API of the server is made of requests too, also to delete.", false, func(bool) { send() })
+	c.okLabel, c.prodCtx, c.typeName = "Send", a.connState(t.connID).name(), a.connState(t.connID).name()
 	a.overlay = c
 }
 

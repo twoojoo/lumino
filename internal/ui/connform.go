@@ -52,7 +52,8 @@ type ConnDialog struct {
 	choiceBtns                                              map[string][]widget.Clickable
 	paramEds                                                map[string]*widget.Editor // Info.Params, by parameter
 	advanced, pwVisible                                     bool
-	pwKnown                                                 bool // a password was stored when the form opened
+	secretOf                                                map[string]string // typed for the other authentications, by label
+	pwKnown                                                 bool              // a password was stored when the form opened
 	testing                                                 bool
 	testMsg                                                 string
 	testOK                                                  bool
@@ -139,6 +140,22 @@ const noSecret = "-"
 func (d *ConnDialog) secretLabel() (label string, alone bool) {
 	label = d.info().SecretLabel(d.param)
 	return label, label != "Password"
+}
+
+// choose selects a value of a choice. A secret is of its authentication: the
+// password isn't sent as a token.
+func (d *ConnDialog) choose(param string, i int) {
+	was, _ := d.secretLabel()
+	d.choiceSel[param] = i
+	now, _ := d.secretLabel()
+	if was == now {
+		return
+	}
+	if d.secretOf == nil {
+		d.secretOf = map[string]string{}
+	}
+	d.secretOf[was] = d.password.Text()
+	d.password.SetText(d.secretOf[now])
 }
 
 // lowerFirst starts a label with a small letter, except acronyms.
@@ -338,6 +355,11 @@ func (d *ConnDialog) config() (db.Config, error) {
 			c.Name = c.Database + "@" + c.Host
 		default:
 			c.Name = info.Name + " " + c.Host
+		}
+	}
+	if ck, ok := d.drivers[d.drv].(db.ConfigChecker); ok {
+		if err := ck.CheckConfig(&c); err != nil {
+			return c, err
 		}
 	}
 	return c, nil
@@ -704,7 +726,7 @@ func (d *ConnDialog) Layout(gtx C) D {
 		}
 		for i := range btns {
 			if btns[i].Clicked(gtx) {
-				d.choiceSel[ch.Param] = i
+				d.choose(ch.Param, i)
 			}
 		}
 	}

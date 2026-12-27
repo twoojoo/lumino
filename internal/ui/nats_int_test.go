@@ -741,7 +741,7 @@ func TestUINATSProtected(t *testing.T) {
 	}
 	a.overlay = nil
 	lv.request(time.Second, 1)
-	if c, ok := a.overlay.(*Confirm); !ok || c.prodCtx == "" {
+	if c, ok := a.overlay.(*Confirm); !ok || c.typeName == "" || c.armed() {
 		t.Fatalf("request without confirmation: %T", a.overlay)
 	}
 	a.overlay = nil
@@ -807,21 +807,26 @@ func TestUINATSForm(t *testing.T) {
 		c.Host != "127.0.0.1:55417,127.0.0.1:55418" || strings.Contains(d.params.Text(), "domain") {
 		t.Fatalf("%+v %v %q", c, err, d.params.Text())
 	}
-	// credentials: the file, and nothing of the other choices
-	for i, v := range d.info().Choices[0].Values {
-		if v == "creds" {
-			d.choiceSel["auth"] = i
-		}
+	// credentials: the file, and nothing of the other choices, the token
+	// least of all
+	pick := func(value string) { d.choose("auth", slices.Index(d.info().Choices[0].Values, value)) }
+	pick("creds")
+	if c, err = d.config(); err != nil || c.Password != "" {
+		t.Fatalf("%q %v", c.Password, err)
 	}
+	pick("token")
+	if c, _ = d.config(); c.Password != "s3cret" {
+		t.Fatalf("the token was lost: %q", c.Password)
+	}
+	pick("creds")
 	d.user.SetText("someone")
 	d.paramEd("credsFile").SetText("~/user.creds")
-	d.password.SetText("")
 	if c, err = d.config(); err != nil || c.User != "" || c.Param("credsFile") != "~/user.creds" || c.Param("auth") != "creds" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	h.settle(80 * time.Millisecond)
 	h.shot("nats-81-form-creds")
-	d.choiceSel["auth"] = 0
+	pick("")
 	if c, err = d.config(); err != nil || c.User != "someone" || c.Param("credsFile") != "" {
 		t.Fatalf("%+v %v", c, err)
 	}
@@ -831,6 +836,13 @@ func TestUINATSForm(t *testing.T) {
 	if d.paramEd("credsFile").Text() != "/x.creds" || d.param("auth") != "creds" || d.params.Text() != "inboxPrefix=_IN" {
 		t.Fatalf("%q %q", d.paramEd("credsFile").Text(), d.params.Text())
 	}
+	// a password in the monitoring URL would be saved in clear
+	d.paramEd("monitorURL").SetText("http://admin:hunter2@127.0.0.1:55411")
+	n := len(a.prefs.Connections)
+	d.save(false)
+	if d.done || d.err == "" || strings.Contains(d.err, "hunter2") || len(a.prefs.Connections) != n {
+		t.Fatalf("saved: %q", d.err)
+	}
 	// asks for the token by its name
 	a.overlay = nil
 	tok := dbtest.BrokerTargets()["nats-token"].Config
@@ -839,4 +851,151 @@ func TestUINATSForm(t *testing.T) {
 	a.overlay = p
 	h.settle(80 * time.Millisecond)
 	h.shot("nats-82-prompt")
+}
+
+// TestUINATSReview: what the review of the interface found.
+func TestUINATSReview(t *testing.T) {
+	h := newBrokerHarness(t, "nats", nil)
+	a := h.a
+	h.fresh(`stream add ui-rev --subjects 'ui.rev.>'
+consumer add ui-rev bbb
+consumer add ui-rev ccc --deliver new
+pub ui.rev.a one -H Nats-Msg-Id:x1 -H Trace:7 --jetstream
+kv add ui-rev-kv --history 5
+kv put ui-rev-kv a v1
+kv put ui-rev-kv b v2
+object add ui-rev-obj`, "stream ui-rev", "kv ui-rev-kv", "object ui-rev-obj")
+	run := func(s string) { t.Helper(); dbtest.Cmd(t, h.s, s) }
+
+	// following while reading: nothing is replaced nor missed
+	lt := a.openLog(h.id, "", "ui-rev")
+	lt.read()
+	lt.startFollow()
+	if !lt.loading || lt.follow != nil {
+		t.Fatal("follows before the read is over")
+	}
+	h.waitFor("live", func() bool { return lt.live })
+	run("pub ui.rev.b two --jetstream")
+	h.waitFor("both", func() bool { return len(lt.list.msgs) == 2 })
+
+	// a message made from another one hasn't its id
+	lt.list.grid.SelectCell(1, 0)
+	lt.publish()
+	f := a.overlay.(*FormDialog)
+	if s := f.fields[1].code.Text(); strings.Contains(s, "Nats-") || !strings.Contains(s, "Trace: 7") {
+		t.Fatalf("headers %q", s)
+	}
+	// one that no stream takes comes back, and so does one not confirmed
+	h.form("ui.nobody", "K: v", "typed with care")
+	h.review("ui.nobody")
+	h.waitFor("the form again", func() bool { f, _ = a.overlay.(*FormDialog); return f != nil && f.err != "" })
+	if f.fields[2].code.Text() != "typed with care" {
+		t.Fatal(f.fields[2].code.Text())
+	}
+	a.overlay = nil
+	h.waitFor("no queue", func() bool { return a.overlay == nil })
+	lt.publish()
+	h.form("ui.rev.a", "Nats-Msg-Id: x1", "typed again")
+	h.waitFor("review", func() bool { _, ok := a.overlay.(*SQLReview); return ok })
+	h.press(key.NameEscape)
+	if f, _ = a.overlay.(*FormDialog); f == nil || f.fields[2].code.Text() != "typed again" {
+		t.Fatalf("%T", a.overlay)
+	}
+	h.form()
+	h.review("x1")
+	h.waitFor("a duplicate is told", func() bool { return strings.Contains(a.status, "already stored") })
+
+	// the selected consumer stays the selected one
+	lt.show(1)
+	h.waitFor("consumers", func() bool { return len(lt.groups) == 2 })
+	lt.groupGrid.SelectCell(1, 0)
+	h.waitFor("state", func() bool { return lt.groupSel == "ccc" && lt.info != nil })
+	run("consumer add ui-rev aaa")
+	lt.loadGroups()
+	h.waitFor("three", func() bool { return len(lt.groups) == 3 })
+	h.settle(50 * time.Millisecond)
+	if s, _ := lt.groupGrid.Selection(); lt.groupSel != "ccc" || s.r0 != 2 {
+		t.Fatalf("%s, row %d", lt.groupSel, s.r0)
+	}
+	lt.groupSel = "aaa"
+	lt.loadInfo()
+	if lt.info != nil {
+		t.Fatal("the state of another consumer")
+	}
+
+	// a configuration comes back when the review is cancelled…
+	c := a.openConfig(h.id, db.ConfigLog, "", "ui-rev", nil)
+	h.waitFor("configuration", func() bool { return c.info != nil })
+	mine := strings.Replace(c.code.Text(), `"description": ""`, `"description": "mine"`, 1)
+	if mine == c.code.Text() {
+		mine = strings.Replace(mine, "{", `{"description": "mine",`, 1)
+	}
+	c.code.SetText(mine)
+	c.apply()
+	h.waitFor("review", func() bool { _, ok := a.overlay.(*SQLReview); return ok })
+	h.press(key.NameEscape)
+	h.frame()
+	if a.overlay != overlay(c) || c.code.Text() != mine {
+		t.Fatalf("%T", a.overlay)
+	}
+	// …isn't read again over the changes at the first click…
+	if c.reread(); c.loading || !c.again {
+		t.Fatal("the changes were lost")
+	}
+	// …and doesn't undo what another client changed meanwhile
+	run("stream edit ui-rev --max-msgs 77")
+	c.apply()
+	h.review("mine")
+	h.waitFor("refused", func() bool { return a.overlay == overlay(c) && strings.Contains(c.err, "another client") })
+	a.overlay = nil
+
+	// history of a key while another one has changes
+	kt := a.openKeys(h.id, "ui-rev-kv", "")
+	h.waitFor("keys", func() bool { return kt.finished })
+	d := h.openKey(kt, "a")
+	d.setText(0, 0, "unsaved", false)
+	kt.showThen("b", d.showHistory)
+	if _, ok := a.overlay.(*Confirm); !ok || d.hist != nil {
+		t.Fatalf("%T %v", a.overlay, d.hist)
+	}
+	h.confirm()
+	h.waitFor("history of b", func() bool { return d.key == "b" && d.hist != nil && len(d.hist.revs) == 1 })
+	// a revision that wasn't loaded isn't a value
+	h.waitFor("b", func() bool { return d.data != nil && !d.loading })
+	d.hist.revs[0].Cut, d.hist.revs[0].Value = true, "(5 MB not loaded)"
+	d.hist.grid.SelectCell(0, 1)
+	if d.restore(); a.overlay != nil {
+		t.Fatalf("restores a note: %T", a.overlay)
+	}
+	// renaming, expiring and saving are for the revision on the screen
+	if d.info.Rev == "" {
+		t.Fatal("no revision")
+	}
+
+	// objects: the selection stays on its object, damaged ones don't hide
+	// the others
+	bs := a.blobStore(h.id)
+	put := func(n string) {
+		t.Helper()
+		if err := bs.WriteBlob(context.Background(), "ui-rev-obj", db.Blob{Name: n}, strings.NewReader("x"), false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("m")
+	put("z")
+	bt := a.openBlobs(h.id, "ui-rev-obj")
+	h.waitFor("objects", func() bool { return len(bt.blobs) == 2 })
+	bt.grid.SelectCell(0, 0)
+	put("a")
+	run("pub '$O.ui-rev-obj.M.YmFk' 'not json' --jetstream")
+	bt.refreshTab()
+	h.waitFor("the good ones", func() bool { return !bt.loading && len(bt.blobs) == 3 })
+	if s := bt.selected(); bt.err == nil || len(s) != 1 || s[0].Name != "m" {
+		t.Fatal(bt.err, s)
+	}
+	bt.text = "z"
+	bt.show()
+	if s := bt.selected(); len(s) != 0 {
+		t.Fatalf("%+v selected by the filter", s)
+	}
 }

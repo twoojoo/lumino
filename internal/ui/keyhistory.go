@@ -74,6 +74,10 @@ func (d *keyDetail) restore() {
 		d.a.flash("This revision is a deletion: it has no value", true)
 		return
 	}
+	if r.Cut {
+		d.a.flash("This revision is too big to be restored from here: read it in a console", true)
+		return
+	}
 	e := db.KeyEdit{Key: d.key, Type: d.info.Type, Ops: []db.KeyOp{{New: db.Row{r.Value}}}}
 	switch {
 	case d.err == nil && d.data != nil && len(d.data.rs.rows) > 0:
@@ -81,7 +85,7 @@ func (d *keyDetail) restore() {
 			d.a.flash("The value is too big to be replaced from here", true)
 			return
 		}
-		e.Ops[0].Old = d.data.rs.rows[0]
+		e.Ops[0].Old, e.Rev = d.data.rs.rows[0], d.info.Rev
 	case errors.Is(d.err, db.ErrKeyNotFound): // deleted: made again
 		ttl := time.Duration(db.NoTTL)
 		e.Create, e.TTL = true, &ttl

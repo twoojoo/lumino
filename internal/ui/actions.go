@@ -189,10 +189,19 @@ type SQLReview struct {
 	n          int
 	ed         *CodeEditor
 	apply      func()
+	onCancel   func() // nil = nothing
 	done       bool
 	typed      widget.Editor
 	ok, cancel widget.Clickable
 	d          dialog
+}
+
+// cancelled implements canceler.
+func (r *SQLReview) cancelled() {
+	if f := r.onCancel; f != nil {
+		r.onCancel = nil
+		f()
+	}
 }
 
 func newSQLReview(a *App, connID, title, sql, warn string, n int, apply func()) *SQLReview {
@@ -216,6 +225,7 @@ func (r *SQLReview) Layout(gtx C) D {
 	armed := !protected || strings.TrimSpace(r.typed.Text()) == name
 	if r.cancel.Clicked(gtx) || r.d.close.Clicked(gtx) {
 		r.done = true
+		r.cancelled()
 	}
 	if r.ok.Clicked(gtx) && armed {
 		r.done = true

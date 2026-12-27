@@ -31,7 +31,7 @@ type BlobsTab struct {
 	store  string
 
 	blobs   []db.Blob
-	shown   []int
+	shown   []db.Blob // the rows
 	filter  widget.Editor
 	text    string
 	grid    *DataGrid
@@ -142,7 +142,7 @@ func (t *BlobsTab) refreshTab() {
 				return
 			}
 			t.loading, t.err, t.cut = false, err, cut
-			if err == nil {
+			if err == nil || len(out) > 0 { // what could be read, next to the error
 				slices.SortFunc(out, func(a, b db.Blob) int { return strings.Compare(a.Name, b.Name) })
 				t.blobs = out
 				t.show()
@@ -162,17 +162,43 @@ func joinPairs(l [][2]string, sep string) string {
 	return strings.Join(s, sep)
 }
 
+// show lists the objects; the selection stays on its object or goes away,
+// never on another one.
 func (t *BlobsTab) show() {
+	was, sel := t.names(), t.grid.sel
 	m := &sliceModel{cols: textCols("name", "size", "modified", "description", "digest", "headers", "metadata", "link")}
 	t.shown = nil
-	for i, b := range t.blobs {
+	for _, b := range t.blobs {
 		if t.text != "" && !strings.Contains(strings.ToLower(b.Name+"\n"+b.Description), t.text) {
 			continue
 		}
-		t.shown = append(t.shown, i)
+		t.shown = append(t.shown, b)
 		m.rows = append(m.rows, []any{b.Name, db.HumanBytes(b.Size), fmtMsgTime(b.Time), b.Description, b.Digest, pairs(b.Headers), pairs(b.Metadata), b.Link})
 	}
 	t.grid.SetModel(m)
+	if len(was) == 0 {
+		return
+	}
+	t.grid.sel, t.grid.hasSel = sel, true
+	t.grid.validate()
+	if slices.Equal(was, t.names()) {
+		return
+	}
+	t.grid.hasSel = false
+	if len(was) == 1 {
+		for r, b := range t.shown {
+			if b.Name == was[0] {
+				t.grid.SelectCell(r, sel.c0)
+			}
+		}
+	}
+}
+
+func (t *BlobsTab) names() (l []string) {
+	for _, b := range t.selected() {
+		l = append(l, b.Name)
+	}
+	return l
 }
 
 func (t *BlobsTab) selected() []db.Blob {
@@ -183,7 +209,7 @@ func (t *BlobsTab) selected() []db.Blob {
 	var out []db.Blob
 	for _, r := range rowsOf(s) {
 		if r >= 0 && r < len(t.shown) {
-			out = append(out, t.blobs[t.shown[r]])
+			out = append(out, t.shown[r])
 		}
 	}
 	return out
