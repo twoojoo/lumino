@@ -841,7 +841,9 @@ func (d *keyDetail) layoutHead(gtx C) D {
 		layout.Rigid(layout.Spacer{Height: 4}.Layout),
 		layout.Rigid(func(gtx C) D {
 			return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-				layout.Flexed(1, func(gtx C) D { return a.tipLbl(gtx, "keyfacts", fontSans, 11.5, pal.TextDim, strings.Join(facts, "  ·  ")) }),
+				layout.Flexed(1, func(gtx C) D {
+					return a.tipLbl(gtx, "keyfacts", fontSans, 11.5, pal.TextDim, strings.Join(facts, "  ·  "))
+				}),
 				layout.Rigid(func(gtx C) D {
 					if !d.typ.Log {
 						return D{}

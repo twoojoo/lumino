@@ -7,6 +7,6 @@ Exec=lumino %U
 Icon=lumino
 Terminal=false
 Categories=Development;System;Utility;
-Keywords=database;sql;postgresql;mysql;sqlite;oracle;sqlserver;clickhouse;mongodb;redis;valkey;cassandra;dbeaver;
+Keywords=database;sql;postgresql;mysql;sqlite;oracle;sqlserver;clickhouse;mongodb;redis;valkey;nats;cassandra;dbeaver;
 StartupWMClass=lumino
 StartupNotify=true

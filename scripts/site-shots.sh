@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Screenshots of the website: rendered headless at 2x by the TestUISite*
-# tests (SQLite, and the disposable MongoDB and Redis of scripts/dbs), then cropped and
+# tests (SQLite, and the disposable MongoDB, Redis and NATS of scripts/dbs), then cropped and
 # converted to WebP in internal/site/static/img. Also the animation of the
 # README and the social preview of the repository (docs/img; GitHub takes the
 # latter only by hand: Settings → Social preview). Needs ImageMagick and ffmpeg.
@@ -11,7 +11,7 @@ raw=$PWD/.dev/site-shots
 out=internal/site/static/img
 mkdir -p "$raw"
 
-./scripts/dbs/dbs.sh up mongo redis
+./scripts/dbs/dbs.sh up mongo redis nats
 LUMINO_SITE_SHOTS=$raw LUMINO_REQUIRE_DBS=1 go test -tags "$1" -count=1 -run 'TestUISite' ./internal/ui/
 
 # webp <source> <name> [magick options]
@@ -24,6 +24,8 @@ webp() {
 # whole window: 2x, and 1x for small screens
 webp light light
 webp stream stream
+webp jetstream jetstream
+webp kv-history kv-history
 for s in console table review keys; do
   webp "$s" "$s"
   webp "$s" "$s-1x" -resize 50%

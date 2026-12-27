@@ -10,7 +10,7 @@ maintainer: twoojoo <giovanni.campeol.95@gmail.com>
 description: |
   Fast, native database IDE: PostgreSQL, MySQL, MariaDB, SQLite, SQL Server,
   Oracle, ClickHouse, CockroachDB, TiDB, Firebird, MongoDB, Redis, Valkey,
-  Dragonfly, Cassandra/ScyllaDB, Trino.
+  Dragonfly, NATS JetStream, Cassandra/ScyllaDB, Trino.
   SQL console with completion, streaming grids, table editing, DDL, SSH
   tunnels, TLS and an AI assistant.
 homepage: https://github.com/twoojoo/lumino
