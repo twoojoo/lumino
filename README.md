@@ -1,14 +1,13 @@
 <div align="center">
 
 <!-- the suffixes follow the theme chosen on GitHub; <picture> follows the system's -->
-<img src="docs/img/wordmark/lumino-on-light.svg#gh-light-mode-only" width="360" alt="Lumino DB logo">
-<img src="docs/img/wordmark/lumino-on-dark.svg#gh-dark-mode-only" width="360" alt="Lumino DB logo">
+<img src="docs/img/wordmark/lumino-on-light.svg#gh-light-mode-only" width="360" alt="Lumino logo">
+<img src="docs/img/wordmark/lumino-on-dark.svg#gh-dark-mode-only" width="360" alt="Lumino logo">
 
-# Lumino DB
+# Lumino: native, open-source database IDE
 
-**Lumino** is a fast, native, open-source database IDE — an alternative to DBeaver and Beekeeper
-Studio, written in Go with a GPU-rendered [Gio](https://gioui.org) UI. No Electron, no JVM: one small
-binary for Linux, Windows and macOS.
+A fast alternative to DBeaver and Beekeeper Studio, written in Go with a GPU-rendered
+[Gio](https://gioui.org) UI. No Electron, no JVM: one small binary for Linux, Windows and macOS.
 
 [![release](https://img.shields.io/github/v/release/twoojoo/lumino?label=download)](https://github.com/twoojoo/lumino/releases/latest)
 [![license](https://img.shields.io/badge/license-GPL--3.0--or--later-blue)](LICENSE)

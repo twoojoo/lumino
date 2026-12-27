@@ -21,7 +21,7 @@ type Database struct {
 var databases = []Database{
 	{
 		Slug: "postgresql", Driver: "postgres", Name: "PostgreSQL",
-		Title:       "PostgreSQL GUI client and SQL editor — Lumino DB",
+		Title:       "PostgreSQL GUI client and SQL editor — Lumino",
 		Description: "Lumino is a free, native PostgreSQL GUI for Linux, Windows and macOS: SQL editor with completion, streaming data grid, inline editing, SSH tunnels and TLS.",
 		Lib:         "jackc/pgx", LibURL: "https://github.com/jackc/pgx",
 		Intro: []string{
@@ -47,7 +47,7 @@ SELECT id, email FROM customers WHERE updated_at > now() - interval '1 day';`,
 	},
 	{
 		Slug: "cockroachdb", Driver: "cockroachdb", Name: "CockroachDB",
-		Title:       "CockroachDB GUI client and SQL editor — Lumino DB",
+		Title:       "CockroachDB GUI client and SQL editor — Lumino",
 		Description: "Browse and query CockroachDB with Lumino, a free native SQL IDE: schemas, streaming results, inline editing, read-only sessions, TLS client certificates.",
 		Lib:         "jackc/pgx", LibURL: "https://github.com/jackc/pgx",
 		Intro: []string{
@@ -70,7 +70,7 @@ EXPLAIN ANALYZE SELECT count(*) FROM orders WHERE created_at > now() - INTERVAL 
 	},
 	{
 		Slug: "mysql", Driver: "mysql", Name: "MySQL",
-		Title:       "MySQL GUI client and SQL editor — Lumino DB",
+		Title:       "MySQL GUI client and SQL editor — Lumino",
 		Description: "Lumino is a free, native MySQL GUI for Linux, Windows and macOS: DELIMITER scripts, multiple result sets, inline table editing, SSH tunnels and TLS.",
 		Lib:         "go-sql-driver/mysql", LibURL: "https://github.com/go-sql-driver/mysql",
 		Intro: []string{
@@ -97,7 +97,7 @@ CALL top_customers(10);`,
 	},
 	{
 		Slug: "mariadb", Driver: "mariadb", Name: "MariaDB",
-		Title:       "MariaDB GUI client and SQL editor — Lumino DB",
+		Title:       "MariaDB GUI client and SQL editor — Lumino",
 		Description: "Lumino is a free, native MariaDB client: SQL editor with completion, DELIMITER scripts, sequences, inline editing, SSH tunnels and TLS. Linux, Windows, macOS.",
 		Lib:         "go-sql-driver/mysql", LibURL: "https://github.com/go-sql-driver/mysql",
 		Intro: []string{
@@ -117,7 +117,7 @@ INSERT INTO invoices (no, customer_id) VALUES (NEXTVAL(invoice_no), 42);`,
 	},
 	{
 		Slug: "tidb", Driver: "tidb", Name: "TiDB",
-		Title:       "TiDB GUI client and SQL editor — Lumino DB",
+		Title:       "TiDB GUI client and SQL editor — Lumino",
 		Description: "Query and browse TiDB with Lumino, a free native SQL IDE: MySQL-compatible editor, sequences, streaming results and inline editing on port 4000.",
 		Lib:         "go-sql-driver/mysql", LibURL: "https://github.com/go-sql-driver/mysql",
 		Intro: []string{
@@ -139,7 +139,7 @@ GROUP BY c.name ORDER BY 2 DESC LIMIT 10;`,
 	},
 	{
 		Slug: "sqlite", Driver: "sqlite", Name: "SQLite",
-		Title:       "SQLite browser and editor — Lumino DB",
+		Title:       "SQLite browser and editor — Lumino",
 		Description: "Open, query and edit SQLite database files with Lumino, a free native SQLite browser for Linux, Windows and macOS. No sqlite3 library needed.",
 		Lib:         "modernc.org/sqlite", LibURL: "https://gitlab.com/cznic/sqlite",
 		Intro: []string{
@@ -160,7 +160,7 @@ SELECT d, (SELECT count(*) FROM orders WHERE date(created_at) = d) AS orders FRO
 	},
 	{
 		Slug: "sql-server", Driver: "sqlserver", Name: "SQL Server",
-		Title:       "SQL Server client for Linux and macOS — Lumino DB",
+		Title:       "SQL Server client for Linux and macOS — Lumino",
 		Description: "Lumino is a free, native SQL Server and Azure SQL client for Linux, macOS and Windows: T-SQL scripts with GO, multiple result sets, inline editing.",
 		Lib:         "microsoft/go-mssqldb", LibURL: "https://github.com/microsoft/go-mssqldb",
 		Intro: []string{
@@ -188,7 +188,7 @@ GO`,
 	},
 	{
 		Slug: "oracle", Driver: "oracle", Name: "Oracle",
-		Title:       "Oracle Database GUI client, no Instant Client — Lumino DB",
+		Title:       "Oracle Database GUI client, no Instant Client — Lumino",
 		Description: "Lumino is a free, native Oracle Database client: PL/SQL scripts, schemas, procedures, sequences, inline editing. Pure-Go driver, no Oracle Instant Client.",
 		Lib:         "sijms/go-ora", LibURL: "https://github.com/sijms/go-ora",
 		Intro: []string{
@@ -216,7 +216,7 @@ SELECT owner, object_name, status FROM all_objects WHERE object_type = 'PROCEDUR
 	},
 	{
 		Slug: "clickhouse", Driver: "clickhouse", Name: "ClickHouse",
-		Title:       "ClickHouse GUI client and SQL editor — Lumino DB",
+		Title:       "ClickHouse GUI client and SQL editor — Lumino",
 		Description: "Lumino is a free, native ClickHouse client: native protocol, streaming results for big analytical queries, cancel, materialized views, TLS.",
 		Lib:         "ClickHouse/clickhouse-go", LibURL: "https://github.com/ClickHouse/clickhouse-go",
 		Intro: []string{
@@ -241,7 +241,7 @@ GROUP BY hour ORDER BY hour;`,
 	},
 	{
 		Slug: "firebird", Driver: "firebird", Name: "Firebird",
-		Title:       "Firebird database GUI client — Lumino DB",
+		Title:       "Firebird database GUI client — Lumino",
 		Description: "Lumino is a free, native Firebird GUI for Linux, Windows and macOS: SET TERM scripts, procedures, triggers, generators, transactions and inline editing.",
 		Lib:         "nakagami/firebirdsql", LibURL: "https://github.com/nakagami/firebirdsql",
 		Intro: []string{
@@ -270,7 +270,7 @@ SELECT n FROM customer_count;`,
 	},
 	{
 		Slug: "mongodb", Driver: "mongodb", Name: "MongoDB",
-		Title:       "MongoDB GUI client and shell editor — Lumino DB",
+		Title:       "MongoDB GUI client and shell editor — Lumino",
 		Description: "Lumino is a free, native MongoDB GUI: mongosh console with completion, collections and views, inferred fields, indexes, type-safe document editing.",
 		Lib:         "mongodb/mongo-go-driver", LibURL: "https://github.com/mongodb/mongo-go-driver",
 		Intro: []string{
@@ -310,7 +310,7 @@ db.customers.updateOne({_id: ObjectId("65f1c0a2e4b0a1b2c3d4e5f6")}, {$set: {emai
 	},
 	{
 		Slug: "ferretdb", Driver: "mongodb", Name: "FerretDB",
-		Title:       "FerretDB GUI client — Lumino DB",
+		Title:       "FerretDB GUI client — Lumino",
 		Description: "Browse, query and edit FerretDB with Lumino, a free native MongoDB-compatible client for Linux, Windows and macOS.",
 		Lib:         "mongodb/mongo-go-driver", LibURL: "https://github.com/mongodb/mongo-go-driver",
 		Intro: []string{
@@ -331,7 +331,7 @@ db.events.countDocuments({at: {$gte: ISODate("2026-01-01")}});`,
 	},
 	{
 		Slug: "redis", Driver: "redis", Name: "Redis",
-		Title:       "Redis GUI client and key browser — Lumino DB",
+		Title:       "Redis GUI client and key browser — Lumino",
 		Description: "Lumino is a free, native Redis GUI for Linux, Windows and macOS: key browser, editors for every type, streams, Pub/Sub, console, memory analysis, Cluster.",
 		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
 		Intro: []string{
@@ -366,7 +366,7 @@ XADD events * type signup user 42`,
 	},
 	{
 		Slug: "valkey", Driver: "valkey", Name: "Valkey",
-		Title:       "Valkey GUI client and key browser — Lumino DB",
+		Title:       "Valkey GUI client and key browser — Lumino",
 		Description: "Browse, edit and monitor Valkey with Lumino, a free native client for Linux, Windows and macOS: keys as a tree, typed editors, streams, Pub/Sub, console.",
 		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
 		Intro: []string{
@@ -391,7 +391,7 @@ XINFO GROUPS orders`,
 	},
 	{
 		Slug: "dragonfly", Driver: "dragonfly", Name: "Dragonfly",
-		Title:       "Dragonfly GUI client and key browser — Lumino DB",
+		Title:       "Dragonfly GUI client and key browser — Lumino",
 		Description: "Lumino is a free, native GUI for Dragonfly: browse keys as a tree, edit every type with a review, follow streams and Pub/Sub, watch memory and clients.",
 		Lib:         "redis/go-redis", LibURL: "https://github.com/redis/go-redis",
 		Intro: []string{
@@ -416,7 +416,7 @@ INFO memory`,
 	},
 	{
 		Slug: "cassandra", Driver: "cassandra", Name: "Apache Cassandra",
-		Title:       "Apache Cassandra GUI client and CQL editor — Lumino DB",
+		Title:       "Apache Cassandra GUI client and CQL editor — Lumino",
 		Description: "Lumino is a free, native Cassandra GUI: CQL editor with completion, keyspaces, tables, materialized views, paging through large partitions, row editing.",
 		Lib:         "apache/cassandra-gocql-driver", LibURL: "https://github.com/apache/cassandra-gocql-driver",
 		Intro: []string{
@@ -438,7 +438,7 @@ UPDATE shop.customers SET email = 'ada@example.com' WHERE id = 1;`,
 	},
 	{
 		Slug: "scylladb", Driver: "cassandra", Name: "ScyllaDB",
-		Title:       "ScyllaDB GUI client and CQL editor — Lumino DB",
+		Title:       "ScyllaDB GUI client and CQL editor — Lumino",
 		Description: "Browse, query and edit ScyllaDB with Lumino, a free native CQL client for Linux, Windows and macOS: keyspaces, materialized views, paging, TLS.",
 		Lib:         "apache/cassandra-gocql-driver", LibURL: "https://github.com/apache/cassandra-gocql-driver",
 		Intro: []string{
@@ -460,7 +460,7 @@ SELECT * FROM metrics.readings WHERE sensor_id = 7 AND day = '2026-10-01' LIMIT 
 	},
 	{
 		Slug: "trino", Driver: "trino", Name: "Trino",
-		Title:       "Trino (Presto) GUI client and SQL editor — Lumino DB",
+		Title:       "Trino (Presto) GUI client and SQL editor — Lumino",
 		Description: "Lumino is a free, native Trino client: catalogs, schemas and tables in one tree, streaming results, cancel, materialized views. Works with Presto URLs.",
 		Lib:         "trinodb/trino-go-client", LibURL: "https://github.com/trinodb/trino-go-client",
 		Intro: []string{

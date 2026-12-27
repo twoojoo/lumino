@@ -196,7 +196,7 @@ func TestSitemap(t *testing.T) {
 func TestLLMSTxt(t *testing.T) {
 	dir, s := build(t)
 	txt := read(t, dir, "llms.txt")
-	if !strings.HasPrefix(txt, "# Lumino DB\n\n> ") {
+	if !strings.HasPrefix(txt, "# Lumino\n\n> ") {
 		t.Fatalf("llms.txt must start with an H1 and a blockquote summary:\n%s", txt)
 	}
 	urls := map[string]bool{}

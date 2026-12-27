@@ -5,7 +5,7 @@ import "strconv"
 // Text shared by the HTML pages and llms.txt / llms-full.txt.
 
 const (
-	name    = "Lumino DB"
+	name    = "Lumino"
 	summary = "Lumino is a free, open-source (GPL-3.0) database IDE for Linux, Windows and macOS, written in Go " +
 		"with a GPU-rendered native UI: no Electron, no JVM. It connects to PostgreSQL, MySQL, MariaDB, SQLite, " +
 		"SQL Server, Oracle, ClickHouse, MongoDB, Redis, Cassandra, Trino and more with built-in pure-Go drivers."

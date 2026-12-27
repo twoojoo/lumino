@@ -198,10 +198,10 @@ func newSite(o Options) (*site, error) {
 		}
 	}
 
-	home := &Page{Template: "index.html", Title: "Lumino DB — native open-source database IDE, DBeaver alternative",
+	home := &Page{Template: "index.html", Title: "Lumino — native open-source database IDE, DBeaver alternative",
 		Description: "Free, native database IDE for PostgreSQL, MySQL, SQLite, SQL Server, Oracle, MongoDB, ClickHouse and more. No Electron, no JVM. Linux, Windows, macOS."}
 	home.jsonLD = []any{s.app(home, "", nil), s.website(), faqLD(homeFAQ)}
-	list := &Page{Path: "databases/", Template: "databases.html", Title: "Supported databases — Lumino DB",
+	list := &Page{Path: "databases/", Template: "databases.html", Title: "Supported databases — Lumino",
 		Description: "Built-in drivers for PostgreSQL, CockroachDB, MySQL, MariaDB, SQLite, SQL Server, Oracle, ClickHouse, Firebird, MongoDB, Redis, Cassandra, Trino and more.",
 		Crumbs:      []Crumb{{"Databases", "databases/"}}}
 	list.jsonLD = []any{s.breadcrumbs(list)}
@@ -209,7 +209,7 @@ func newSite(o Options) (*site, error) {
 		Description: "Lumino vs DBeaver Community Edition: runtime, drivers, supported databases, large results, production safety. What each does better.",
 		Crumbs:      []Crumb{{"Lumino vs DBeaver", "lumino-vs-dbeaver/"}}}
 	vs.jsonLD = []any{s.breadcrumbs(vs), faqLD(dbeaverFAQ)}
-	dl := &Page{Path: "download/", Template: "download.html", Title: "Download Lumino DB for Linux, macOS and Windows",
+	dl := &Page{Path: "download/", Template: "download.html", Title: "Download Lumino for Linux, macOS and Windows",
 		Description: "Install or update Lumino with one command on Linux, macOS or Windows. Free and open source, checksums verified, no administrator rights needed.",
 		Crumbs:      []Crumb{{"Download", "download/"}}}
 	dl.jsonLD = []any{s.breadcrumbs(dl)}
@@ -387,7 +387,7 @@ func (s *site) render() (map[string][]byte, error) {
 		return nil, err
 	}
 	var b bytes.Buffer
-	notFound := &Page{Path: "404.html", Template: "404.html", Title: "Page not found — Lumino DB", Description: "This page doesn't exist."}
+	notFound := &Page{Path: "404.html", Template: "404.html", Title: "Page not found — Lumino", Description: "This page doesn't exist."}
 	if err := nf.ExecuteTemplate(&b, "layout", s.data(notFound, "")); err != nil {
 		return nil, err
 	}
