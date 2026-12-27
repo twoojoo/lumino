@@ -307,7 +307,7 @@ func brokerStreams(t *testing.T, ctx context.Context, conn db.Conn, tg BrokerTar
 			run(t, fmt.Sprintf("pub t.f.a %d --jetstream\npub t.f.b no --jetstream", i))
 		}
 		for i := range 20 {
-			if m := waitFor(t, got); m.Payload != strconv.Itoa(i) {
+			if m := waitMsg(t, got); m.Payload != strconv.Itoa(i) {
 				t.Fatalf("%d: %+v", i, m)
 			}
 		}
@@ -786,27 +786,34 @@ func brokerLive(t *testing.T, ctx context.Context, conn db.Conn, run runner, fai
 		}
 	}
 	got, stop := sub("t.live.*", "t.live.a", "t.deep.>")
+	settle(t, got, func() { run(t, "pub t.deep.probe x") })
 	run(t, `pub t.live.a hello -H k:v --reply t.answers`+"\npub t.live.x.y no\npub t.deep.x.y \"\\x00\\x01\"")
-	if m := waitFor(t, got); m.Subject != "t.live.a" || m.Payload != "hello" || m.Reply != "t.answers" || len(m.Headers) != 1 {
+	if m := waitMsg(t, got); m.Subject != "t.live.a" || m.Payload != "hello" || m.Reply != "t.answers" || len(m.Headers) != 1 {
 		t.Fatalf("%+v", m)
 	}
-	if m := waitFor(t, got); m.Subject != "t.deep.x.y" {
+	if m := waitMsg(t, got); m.Subject != "t.deep.x.y" {
 		t.Fatalf("not once, or not in order: %+v", m)
 	}
 	stop()
 	got, stop = sub(">") // the internal traffic stays out
+	settle(t, got, func() { run(t, "pub t.live.probe x") })
 	run(t, "stream ls\npub t.live.z end")
-	if m := waitFor(t, got); m.Subject != "t.live.z" {
+	if m := waitMsg(t, got); m.Subject != "t.live.z" {
 		t.Fatalf("%+v", m)
 	}
 	stop()
 
-	err := req.Request(ctx, db.Message{Subject: "t.nobody", Payload: "x"}, time.Second, 1, func(db.Message) {})
-	if err == nil || !strings.Contains(err.Error(), "nobody answers") {
-		t.Fatal(err)
-	}
+	// the other nodes of a cluster learn a little later that > is gone
+	Eventually(t, "nobody answers", func() bool {
+		err := req.Request(ctx, db.Message{Subject: "t.nobody", Payload: "x"}, 300*time.Millisecond, 1, func(db.Message) {})
+		if err == nil || !strings.Contains(err.Error(), "nobody answers") && !strings.Contains(err.Error(), "didn't answer") {
+			t.Fatal(err)
+		}
+		return strings.Contains(err.Error(), "nobody answers")
+	})
 	// somebody listens, nobody answers
-	_, stop = sub("t.silent")
+	got, stop = sub("t.silent", "t.silent.probe")
+	settle(t, got, func() { run(t, "pub t.silent.probe x") })
 	at := time.Now()
 	if err := req.Request(ctx, db.Message{Subject: "t.silent"}, 300*time.Millisecond, 1, func(db.Message) {}); err == nil || !strings.Contains(err.Error(), "didn't answer") || time.Since(at) > 3*time.Second {
 		t.Fatal(err)
@@ -830,6 +837,36 @@ func brokerLive(t *testing.T, ctx context.Context, conn db.Conn, run runner, fai
 	for _, bad := range []string{"a..b", ">.a", ""} {
 		if err := live.Subscribe(ctx, "", []string{bad}, nil, nil); err == nil {
 			t.Errorf("subject %q accepted", bad)
+		}
+	}
+}
+
+// settle publishes a probe (a subject ending with "probe") until a
+// subscription gets it: it has a connection of its own, and in a cluster the
+// node of the publisher may learn about it a little later.
+func settle(t *testing.T, got <-chan db.Message, publish func()) {
+	t.Helper()
+	Eventually(t, "the subscription is known to every node", func() bool {
+		publish()
+		for {
+			select {
+			case m := <-got:
+				if strings.HasSuffix(m.Subject, "probe") {
+					return true
+				}
+			case <-time.After(50 * time.Millisecond):
+				return false
+			}
+		}
+	})
+}
+
+// waitMsg returns the next message that isn't a probe of settle.
+func waitMsg(t *testing.T, got <-chan db.Message) db.Message {
+	t.Helper()
+	for {
+		if m := waitFor(t, got); !strings.HasSuffix(m.Subject, "probe") {
+			return m
 		}
 	}
 }
@@ -1041,11 +1078,12 @@ func brokerQuiet(t *testing.T, ctx context.Context, conn db.Conn, run runner, fa
 			_ = live.Subscribe(sctx, "", []string{">", "$KV.t-int.>"}, func() { close(ready) }, func(m db.Message) { got <- m })
 		}()
 		<-ready
+		settle(t, got, func() { run(t, "kv put t-int probe x") })
 		run(t, "kv put t-int a 1\npub t.int.end x")
 		for _, want := range []string{"$KV.t-int.a", "t.int.end"} {
-			m := waitFor(t, got)
+			m := waitMsg(t, got)
 			for strings.HasPrefix(m.Subject, "t.") && !strings.HasPrefix(m.Subject, "t.int") { // other tests
-				m = waitFor(t, got)
+				m = waitMsg(t, got)
 			}
 			if !strings.HasSuffix(m.Subject, want) { // with the prefix of the domain
 				t.Fatalf("%s, want %s", m.Subject, want)

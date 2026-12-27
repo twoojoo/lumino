@@ -160,13 +160,35 @@ func consumerCall(verb, did string) func(context.Context, *conn, *call) (*result
 		if err := c.js(ctx, "CONSUMER."+verb+"."+a.arg(0)+"."+a.arg(1), req, &r); err != nil {
 			return nil, err
 		}
+		if did == "paused" && !r.Paused {
+			return nil, errors.New("the server did not pause the consumer")
+		}
+		if verb == "PAUSE" {
+			c.awaitPause(ctx, a.arg(0), a.arg(1), did == "paused")
+		}
 		if did == "paused" {
-			if !r.Paused {
-				return nil, errors.New("the server did not pause the consumer")
-			}
 			return done("consumer %s paused for %s", a.arg(1), db.FormatTTL(r.Left)), nil
 		}
 		return done("consumer %s %s", a.arg(1), did), nil
+	}
+}
+
+// awaitPause waits for a pause or a resume to show in the state of the
+// consumer: a cluster answers before applying it, and who reads the list
+// right after would get the old state. The change is accepted already, so
+// not seeing it (in time, or for lack of permissions) is no error.
+func (c *conn) awaitPause(ctx context.Context, stream, name string, paused bool) {
+	ctx, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	for {
+		if ci, err := c.consumer(ctx, stream, name); err != nil || ci.Paused == paused {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 
