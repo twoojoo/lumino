@@ -10,14 +10,18 @@
   <p class="muted">Linux: AppImage, .deb, .rpm, .tar.gz · Windows 10+: x64 and ARM64 · macOS 12+: Apple silicon and Intel</p>
 </section>
 
+{{/* names, not logos: most vendors don't allow their logo here. The second
+     list only makes the loop seamless. */}}<section class="names" aria-label="Supported databases">
+  <div class="belt">
+    <ul>{{range .DBs}}<li><a href="{{rel (print "databases/" .Slug "/")}}">{{.Name}}</a></li>{{end}}</ul>
+    <ul aria-hidden="true">{{range .DBs}}<li><a href="{{rel (print "databases/" .Slug "/")}}" tabindex="-1">{{.Name}}</a></li>{{end}}</ul>
+  </div>
+  <label class="hold"><input type="checkbox" aria-label="Pause the moving list"></label>
+</section>
+
 <figure class="stage">
   <img src="{{rel "img/console.webp"}}" srcset="{{rel "img/console-1x.webp"}} 1120w, {{rel "img/console.webp"}} 2240w" sizes="(max-width: 1180px) 94vw, 1120px" {{dims "console.webp"}} fetchpriority="high" alt="Lumino SQL console with a query and its results in the data grid">
 </figure>
-
-<section class="wrap names">
-  <h2>Works with</h2>
-  <p>{{range $i, $d := .DBs}}{{if $i}}, {{end}}<a href="{{rel (print "databases/" .Slug "/")}}">{{.Name}}</a>{{end}}.</p>
-</section>
 
 <section class="wrap shows">
   {{range .Showcases}}<article>
