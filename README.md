@@ -38,6 +38,9 @@ with built-in pure-Go drivers, all covered by automated conformance tests.
 - **Results**: virtualized grid streaming rows from an open cursor (fetch on scroll), multiple result
   sets, client-side sort, cell selection and copy as TSV/CSV/JSON/SQL/Markdown, value viewer (text,
   JSON, hex), export to file.
+- **Large values on demand**: tables with heavy JSON, BLOB or text columns open right away. Values above
+  8 KB stay on the server until you open, copy or export them (tables with a primary key on PostgreSQL,
+  CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server and Oracle).
 - **Table view**: server-side `WHERE` and `ORDER BY`, inline editing with insert/update/delete, review
   of the generated SQL, transactional save, structure (columns, indexes, keys, constraints, triggers)
   and DDL.

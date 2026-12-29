@@ -19,7 +19,7 @@ with a GPU-rendered UI, no Java runtime and no driver downloads.</p>
 <ul>
   <li><strong>No Java, no Electron.</strong> Lumino is one native process; there is no JVM to tune or bundle.</li>
   <li><strong>Drivers included.</strong> Every database driver is compiled in, so connecting works on machines that can't reach driver repositories.</li>
-  <li><strong>Big results.</strong> The grid streams rows from an open cursor while you scroll.</li>
+  <li><strong>Big results.</strong> The grid streams rows from an open cursor while you scroll, and on most SQL databases large JSON, BLOB and text values of a table are read only when you open, copy or export them.</li>
   <li><strong>Scripts from the native clients.</strong> psql dollar quotes, mysql DELIMITER, sqlcmd GO, SQL*Plus / and isql SET TERM run unchanged.</li>
   <li><strong>Production guard rails.</strong> Read-only connections are enforced by the server where the database supports it; on protected connections changes wait for a commit, and destructive ones that can't be rolled back run only after you type the connection or object name.</li>
   <li><strong>Cassandra and ScyllaDB</strong> in the free edition.</li>

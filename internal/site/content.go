@@ -18,6 +18,7 @@ var features = []feature{
 	{"SQL console", "Syntax highlighting per dialect, context-aware completion of tables, aliases and columns, find/replace, run the statement at the caret or the whole script, cancel, error positions in the editor, history and saved queries."},
 	{"Scripts as they are", "Dollar quotes, DELIMITER, GO, PL/SQL \"/\" and SET TERM are understood, so scripts written for psql, mysql, sqlcmd, SQL*Plus or isql run unchanged."},
 	{"Streaming results", "The grid reads rows from an open cursor while you scroll: millions of rows without loading them into memory. Multiple result sets, cell selection, copy as TSV, CSV, JSON, SQL or Markdown, export to file."},
+	{"Large values on demand", "Tables with heavy JSON, BLOB or text columns open right away: values above 8 KB stay on the server, the grid shows their size, and they are read when you open, copy or export them. For tables with a primary key on PostgreSQL, CockroachDB, MySQL, MariaDB, TiDB, SQLite, SQL Server and Oracle."},
 	{"Table editing", "Server-side WHERE and ORDER BY, inline insert/update/delete, a review of the generated SQL, transactional save. Structure (columns, indexes, keys, constraints, triggers) and DDL."},
 	{"MongoDB, natively", "A mongosh console with JavaScript, table, tree and JSON views, document editing by path with BSON types kept, an aggregation pipeline builder with live preview, explain, index advisor and change streams."},
 	{"Redis, Valkey and Dragonfly", "A key browser that scans without blocking the server, editors for every type with conflict detection, streams with consumer groups, live Pub/Sub, a redis-cli console with completion, server activity and memory analysis. Cluster and Sentinel included."},
@@ -49,7 +50,7 @@ var showcases = []showcase{
 type extra struct{ Title, Text string }
 
 var extras = []extra{
-	{"Millions of rows", "The grid reads from an open cursor while you scroll, instead of loading everything into memory."},
+	{"Millions of rows, heavy columns", "The grid reads from an open cursor while you scroll. On most SQL databases, large JSON, BLOB and text values stay on the server until you need them."},
 	{"Scripts run unchanged", "psql dollar quotes, mysql DELIMITER, sqlcmd GO, SQL*Plus / and isql SET TERM are understood."},
 	{"MongoDB tools", "A mongosh console, tree and JSON views, a pipeline builder with live preview and an index advisor."},
 	{"Redis tools", "Keys as a tree, typed editors, streams with consumer groups, live Pub/Sub and memory analysis. Valkey and Dragonfly too."},
