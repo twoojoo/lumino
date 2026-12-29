@@ -83,12 +83,22 @@ type Dialect struct{ db.BaseDialect }
 
 // NewDialect builds the SQLite dialect.
 func NewDialect() *Dialect {
-	return &Dialect{db.BaseDialect{
+	d := &Dialect{db.BaseDialect{
 		ID: "sqlite", QuoteL: `"`, QuoteR: `"`, Fold: db.FoldNone, Params: db.ParamQuestion, LexOpts: lexOptions,
 		Reserved: reserved, KeywordSet: db.Merge(reserved, db.CommonKeywords), FuncList: functions,
 		TypeList: strings.Fields("integer real text blob numeric boolean date datetime timestamp varchar decimal"),
 		BoolTrue: "1", BoolFalse: "0",
 	}}
+	d.UntypedExprs = true
+	d.Size = func(c db.TableColumn) string {
+		switch c.Kind {
+		// declared lengths are not enforced
+		case db.KindText, db.KindBytes, db.KindJSON, db.KindOther:
+			return "octet_length(" + d.Quote(c.Name) + ")"
+		}
+		return ""
+	}
+	return d
 }
 
 // TimeText renders a time the way SQLite stores dates as text: date only

@@ -20,6 +20,7 @@ type resultSet struct {
 	cols      []db.Column
 	rows      []db.Row
 	docs      []db.Document // whole documents of the rows (document databases), else nil
+	cells     *cellSource   // reads the db.Deferred values of the rows (nil = there are none)
 	res       db.Result
 	more      bool
 	fetching  bool

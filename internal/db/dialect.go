@@ -77,6 +77,23 @@ type BaseDialect struct {
 	// ValueExpr wraps the placeholder or literal of an edited value of
 	// kind k (e.g. STRING_TO_VECTOR(?) for vectors); nil = unchanged.
 	ValueExpr func(k Kind, expr string) string
+	// Size is the expression for the size in bytes of column c, "" when
+	// its values are always small (see SizeReader); nil = not supported.
+	Size func(c TableColumn) string
+	// UntypedExprs: expressions lose the declared type of their columns
+	// (SQLite); see DeferredBrowse.
+	UntypedExprs bool
+}
+
+// ExprsUntyped returns UntypedExprs.
+func (d *BaseDialect) ExprsUntyped() bool { return d.UntypedExprs }
+
+// SizeExpr implements SizeReader.
+func (d *BaseDialect) SizeExpr(c TableColumn) string {
+	if d.Size == nil {
+		return ""
+	}
+	return d.Size(c)
 }
 
 // WrapValue implements ValueWrapper.

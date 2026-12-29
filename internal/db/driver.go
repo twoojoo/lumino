@@ -243,8 +243,8 @@ type Result interface {
 	// Document databases may append columns after a Fetch (fields first
 	// seen in later documents): rows fetched before lack them.
 	Columns() []Column
-	// Fetch returns up to n rows of the current result set; more is false
-	// once it is exhausted.
+	// Fetch returns up to n rows of the current result set (fewer when they
+	// are large); more is false once it is exhausted.
 	Fetch(ctx context.Context, n int) (rows []Row, more bool, err error)
 	// RowsAffected of a statement without rows (-1 = unknown).
 	RowsAffected() int64

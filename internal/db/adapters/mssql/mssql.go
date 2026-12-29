@@ -91,12 +91,26 @@ var lexOptions = sqlx.Options{
 type dialect struct{ db.BaseDialect }
 
 func newDialect() *dialect {
-	return &dialect{db.BaseDialect{
+	d := &dialect{db.BaseDialect{
 		ID: "sqlserver", QuoteL: "[", QuoteR: "]", Fold: db.FoldNone, Params: db.ParamAtP, LexOpts: lexOptions,
 		Reserved: reserved, KeywordSet: db.Merge(reserved, db.CommonKeywords, db.WordSet("NOCOUNT TRY CATCH THROW OUTPUT INSERTED DELETED NVARCHAR VARCHAR INT")),
 		FuncList: functions, TypeList: types, BoolTrue: "1", BoolFalse: "0",
 		BytesLit: func(b []byte) string { return fmt.Sprintf("0x%X", b) },
 	}}
+	d.Size = func(c db.TableColumn) string {
+		t, _, _ := strings.Cut(strings.ToLower(c.Type), "(")
+		switch t {
+		case "varchar", "nvarchar", "varbinary":
+			if db.ShortText(c.Type) {
+				return ""
+			}
+		case "text", "ntext", "image", "xml", "json":
+		default:
+			return ""
+		}
+		return "DATALENGTH(" + d.Quote(c.Name) + ")"
+	}
+	return d
 }
 
 func (d *dialect) QuoteString(s string) string { return "N" + d.BaseDialect.QuoteString(s) }

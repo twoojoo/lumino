@@ -81,7 +81,7 @@ var vectorFromText = map[string]string{"mysql": "STRING_TO_VECTOR", "mariadb": "
 
 // NewDialect builds the MySQL dialect.
 func NewDialect(id string) *db.BaseDialect {
-	return &db.BaseDialect{
+	d := &db.BaseDialect{
 		ID: id, QuoteL: "`", QuoteR: "`", Fold: db.FoldNone, Params: db.ParamQuestion,
 		LexOpts: lexOptions, Reserved: reserved, KeywordSet: keywords, FuncList: functions, TypeList: types,
 		StringBackslash: true,
@@ -92,6 +92,21 @@ func NewDialect(id string) *db.BaseDialect {
 			return expr
 		},
 	}
+	d.Size = func(c db.TableColumn) string {
+		t, _, _ := strings.Cut(strings.ToLower(c.Type), "(")
+		t, _, _ = strings.Cut(t, " ")
+		switch t {
+		case "varchar", "varbinary":
+			if db.ShortText(c.Type) {
+				return ""
+			}
+		case "text", "mediumtext", "longtext", "blob", "mediumblob", "longblob", "json":
+		default:
+			return ""
+		}
+		return "LENGTH(" + d.Quote(c.Name) + ")"
+	}
+	return d
 }
 
 // KindOf maps MySQL type names (ColumnTypes and information_schema).

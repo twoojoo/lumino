@@ -778,7 +778,34 @@ func (r *Result) Messages() []string {
 	return append(r.msgs, r.s.notices()...)
 }
 
-// Fetch reads up to n rows. A panic inside the driver (seen with some
+// maxFetchBytes ends a page of rows early: with large values, waiting for n
+// rows could mean reading gigabytes before showing anything.
+var maxFetchBytes = 16 << 20
+
+// sizeOf is the approximate size of a normalized value.
+func sizeOf(v any) int {
+	switch x := v.(type) {
+	case string:
+		return len(x)
+	case []byte:
+		return len(x)
+	case []any:
+		n := 0
+		for _, e := range x {
+			n += sizeOf(e)
+		}
+		return n
+	case map[string]any:
+		n := 0
+		for k, e := range x {
+			n += len(k) + sizeOf(e)
+		}
+		return n
+	}
+	return 8
+}
+
+// Fetch reads up to n rows, fewer when they are large (maxFetchBytes). A panic inside the driver (seen with some
 // ClickHouse types) becomes an error instead of crashing the app.
 func (r *Result) Fetch(ctx context.Context, n int) (rows []db.Row, more bool, err error) {
 	r.mu.Lock()
@@ -809,7 +836,8 @@ func (r *Result) Fetch(ctx context.Context, n int) (rows []db.Row, more bool, er
 		ptrs[i] = &vals[i]
 	}
 	out := make([]db.Row, 0, min(n, 4096))
-	for len(out) < n {
+	size := 0
+	for len(out) < n && size < maxFetchBytes {
 		if err := ctx.Err(); err != nil {
 			return out, true, err
 		}
@@ -829,6 +857,7 @@ func (r *Result) Fetch(ctx context.Context, n int) (rows []db.Row, more bool, er
 				v = conv(&r.cols[i], v)
 			}
 			row[i] = db.Normalize(v)
+			size += sizeOf(row[i])
 			vals[i] = nil
 		}
 		out = append(out, row)
