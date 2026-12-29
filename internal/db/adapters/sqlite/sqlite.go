@@ -89,6 +89,7 @@ func NewDialect() *Dialect {
 		TypeList: strings.Fields("integer real text blob numeric boolean date datetime timestamp varchar decimal"),
 		BoolTrue: "1", BoolFalse: "0",
 	}}
+	d.UntypedExprs = true
 	d.Size = func(c db.TableColumn) string {
 		switch c.Kind {
 		// declared lengths are not enforced

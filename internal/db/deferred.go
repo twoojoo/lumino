@@ -55,6 +55,9 @@ type DeferredBrowse struct {
 	SQL  string
 	cols []TableColumn
 	big  []int // columns that may be deferred: their sizes follow the columns
+	// untyped: the driver tells the type of an expression from its first
+	// value, not from the column it reads
+	untyped bool
 }
 
 // BrowseDeferred is Browse with the values above DeferAbove replaced by
@@ -72,6 +75,9 @@ func (l *SQLLanguage) BrowseDeferred(ref ObjectRef, q BrowseQuery, primaryKey []
 	}
 	cr, _ := l.D.(ColumnReader)
 	b := &DeferredBrowse{cols: q.Columns}
+	if u, ok := l.D.(interface{ ExprsUntyped() bool }); ok {
+		b.untyped = u.ExprsUntyped()
+	}
 	list := make([]string, len(q.Columns))
 	var sizes []string
 	big := map[string]bool{}
@@ -130,13 +136,13 @@ func (b *DeferredBrowse) Wrap(res Result) (Result, error) {
 	}
 	r := &deferredResult{Result: res, b: b, cols: append([]Column(nil), cols[:len(b.cols)]...), text: map[int]bool{}}
 	for _, i := range b.big {
-		// some drivers know nothing about the type of an expression
 		c, tc := &r.cols[i], b.cols[i]
-		r.text[i] = c.Kind == KindOther && (tc.Kind == KindText || tc.Kind == KindJSON)
-		if c.Kind == KindOther {
+		untyped := b.untyped && tc.Kind != KindOther
+		r.text[i] = untyped && (tc.Kind == KindText || tc.Kind == KindJSON)
+		if untyped || c.Kind == KindOther {
 			c.Kind = tc.Kind
 		}
-		if c.DBType == "" {
+		if untyped || c.DBType == "" {
 			t, _, _ := strings.Cut(tc.Type, "(")
 			c.DBType = strings.ToUpper(strings.TrimSpace(t))
 		}
@@ -148,7 +154,7 @@ type deferredResult struct {
 	Result
 	b    *DeferredBrowse
 	cols []Column
-	text map[int]bool // text columns the driver took for unknown ones
+	text map[int]bool // text columns of untyped expressions
 }
 
 func (r *deferredResult) Columns() []Column { return r.cols }

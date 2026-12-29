@@ -44,6 +44,12 @@ INSERT INTO heavy VALUES (1, '{"k": "' || printf('%.*c', 100000, 'x') || '"}', z
 		t.Fatalf("rows %.200v", tt.data.rs.rows)
 	}
 
+	for i, want := range []db.Kind{db.KindInt, db.KindJSON, db.KindBytes, db.KindText} {
+		if c := tt.data.rs.cols[i]; c.Kind != want {
+			t.Errorf("column %s: %v (%s), want %v", c.Name, c.Kind, c.DBType, want)
+		}
+	}
+
 	// not editable before it is loaded, but it can be set to NULL
 	if tt.setText(0, 1, "{}", false) || tt.data.pending() != 0 {
 		t.Error("a value never read was overwritten")

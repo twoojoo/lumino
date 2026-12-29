@@ -80,7 +80,13 @@ type BaseDialect struct {
 	// Size is the expression for the size in bytes of column c, "" when
 	// its values are always small (see SizeReader); nil = not supported.
 	Size func(c TableColumn) string
+	// UntypedExprs: expressions lose the declared type of their columns
+	// (SQLite); see DeferredBrowse.
+	UntypedExprs bool
 }
+
+// ExprsUntyped returns UntypedExprs.
+func (d *BaseDialect) ExprsUntyped() bool { return d.UntypedExprs }
 
 // SizeExpr implements SizeReader.
 func (d *BaseDialect) SizeExpr(c TableColumn) string {
