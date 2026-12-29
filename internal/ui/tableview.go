@@ -122,6 +122,9 @@ func sameCell(a, b any, k db.Kind) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
+	if isDeferred(a) || isDeferred(b) {
+		return false
+	}
 	return db.FormatValue(a, k) == db.FormatValue(b, k)
 }
 
@@ -145,25 +148,12 @@ func vectorKinds(cols []db.Column, info *db.TableInfo) {
 // changes builds the DML batch: deletes, updates, inserts.
 func (t *tableData) changes(info *db.TableInfo) ([]db.Change, error) {
 	cols := append([]db.Column(nil), t.rs.cols...)
-	idx := map[string]int{}
 	for i, c := range cols {
-		idx[c.Name] = i
 		// the table's own kind when the driver reports less (edited values
 		// were parsed with it: see setCell)
 		if tc, ok := info.Column(c.Name); ok && tc.Kind != db.KindOther {
 			cols[i].Kind = tc.Kind
 		}
-	}
-	key := func(row db.Row) ([]db.ColValue, error) {
-		var out []db.ColValue
-		for _, k := range info.PrimaryKey {
-			i, ok := idx[k]
-			if !ok {
-				return nil, fmt.Errorf("primary key column %s is not in the result", k)
-			}
-			out = append(out, db.ColValue{Column: k, Kind: cols[i].Kind, Value: row[i]})
-		}
-		return out, nil
 	}
 	var out []db.Change
 	rows := make([]int, 0, len(t.deleted))
@@ -172,7 +162,7 @@ func (t *tableData) changes(info *db.TableInfo) ([]db.Change, error) {
 	}
 	sort.Ints(rows)
 	for _, i := range rows {
-		k, err := key(t.rs.rows[i])
+		k, err := rowKey(info, t.rs.cols, t.rs.rows[i])
 		if err != nil {
 			return nil, err
 		}
@@ -186,7 +176,7 @@ func (t *tableData) changes(info *db.TableInfo) ([]db.Change, error) {
 	}
 	sort.Ints(rows)
 	for _, i := range rows {
-		k, err := key(t.rs.rows[i])
+		k, err := rowKey(info, t.rs.cols, t.rs.rows[i])
 		if err != nil {
 			return nil, err
 		}
@@ -313,6 +303,8 @@ type TableTab struct {
 	loadErr               error
 	count                 string
 	gen                   int
+	cell                  *cellLoad // large value read for the value panel
+	loadCellBtn           widget.Clickable
 
 	ddl      *CodeEditor
 	ddlState int // 0 none, 1 loading, 2 loaded
@@ -371,6 +363,8 @@ func newTableTab(a *App, st prefs.TabState) *TableTab {
 	t.grid.OnDeleteRows = t.deleteRows
 	t.grid.OnContextMenu = t.gridMenu
 	t.grid.OnActivate = func(r, c int) { t.value.open = true }
+	t.grid.Fill = t.fillCells
+	t.value.Deferred = t.layoutDeferred
 	t.ddl = newCodeEditor(a, "")
 	t.ddl.ReadOnly = true
 	for i := range t.structGrids {
@@ -471,6 +465,7 @@ func (t *TableTab) Disconnected() {
 
 func (t *TableTab) Dispose() {
 	t.disposed = true
+	t.cell.stop()
 	t.Disconnected()
 }
 
@@ -687,7 +682,10 @@ func (t *TableTab) reload() {
 	// default order: the primary key (needs the table description), where
 	// the language can sort browse results (not CQL)
 	pkOrder := t.sortField == "" && t.ref.Type.Writable() && a.prefs.OrderByPrimaryKey() && t.cs().language().SortUnsupported() == ""
-	if (pkOrder || t.wantRun) && t.info == nil && t.infoErr == nil {
+	// so does leaving the large values on the server
+	dfl, canDefer := t.cs().language().(db.DeferredLanguage)
+	canDefer = canDefer && t.ref.Type.Writable()
+	if (pkOrder || canDefer || t.wantRun) && t.info == nil && t.infoErr == nil {
 		t.runStart, t.wantRun = time.Now(), true
 		t.ensureInfo() // calls reload again once it is loaded
 		return
@@ -745,21 +743,58 @@ func (t *TableTab) reload() {
 			return
 		}
 		t.query = q
-		fetch := a.prefs.Fetch()
+		var big *db.DeferredBrowse
+		var cells *cellSource
+		if canDefer && t.info != nil {
+			if b, ok := dfl.BrowseDeferred(t.ref, bq, t.info.PrimaryKey); ok {
+				big = b
+				cells = &cellSource{conn: t.cs().conn, lang: dfl, ref: t.ref, info: t.info, readOnly: a.connReadOnly(t.connID)}
+			}
+		}
+		fetch, info := a.prefs.Fetch(), t.info
 		ctx, cancel := context.WithCancel(context.Background())
 		prev := t.cancelRun
 		t.cancelRun = cancel
 		go func() {
 			start := time.Now()
 			rs := &resultSet{sql: q, sortCol: -1, affected: -1, started: start, isQuery: true}
-			res, err := s.Execute(ctx, q)
-			if prev != nil {
-				prev() // only now: Execute closed its cursor
+			first := func(q string, wrap func(db.Result) (db.Result, error)) (res db.Result, err error) {
+				res, err = s.Execute(ctx, q)
+				if prev != nil {
+					prev() // only now: Execute closed its cursor
+					prev = nil
+				}
+				if err != nil {
+					return nil, err
+				}
+				cur := res
+				if wrap != nil {
+					if res, err = wrap(cur); err != nil {
+						cur.Close()
+						return nil, err
+					}
+				}
+				rs.cols = res.Columns()
+				vectorKinds(rs.cols, info)
+				if rs.rows, rs.more, err = res.Fetch(ctx, fetch); err != nil {
+					cur.Close()
+					return nil, err
+				}
+				return res, nil
+			}
+			var res db.Result
+			var err error
+			if big != nil {
+				if res, err = first(big.SQL, big.Wrap); err == nil {
+					cells.cols, rs.cells = rs.cols, cells
+				}
+			}
+			if big == nil || err != nil && ctx.Err() == nil {
+				// also when the other one failed: a type that can't be
+				// measured, a column dropped since the description was read
+				res, err = first(q, nil)
 			}
 			if err == nil {
-				rs.cols = res.Columns()
-				vectorKinds(rs.cols, t.info)
-				rs.rows, rs.more, err = res.Fetch(ctx, fetch)
 				rs.docs = docsOf(res, len(rs.rows))
 				rs.growColumns(res.Columns())
 				if rs.more {
@@ -852,6 +887,10 @@ func (t *TableTab) setText(r, c int, s string, null bool) bool {
 	if null {
 		t.data.set(r, c, nil)
 		return true
+	}
+	if isDeferred(t.data.Value(r, c)) {
+		t.a.flash("Load the value before editing it", true)
+		return false
 	}
 	col := t.data.rs.cols[c]
 	kind := col.Kind
@@ -1427,6 +1466,10 @@ func (t *TableTab) gridMenu(at image.Point) {
 		)
 	}
 	col, v := t.data.rs.cols[sel.c1], t.data.Value(sel.r1, sel.c1)
+	if isDeferred(v) {
+		a.overlay = &ContextMenu{app: a, at: at, items: items, sel: -1}
+		return
+	}
 	cond := t.cs().language().EqualsFilter(col.Name, v, col.Kind)
 	items = append(items, &menuItem{icon: icFilter, label: "Filter by this value", action: func() { t.filterBy(cond, false) }})
 	if strings.TrimSpace(t.where.Text()) != "" {

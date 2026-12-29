@@ -93,6 +93,13 @@ func newDialect() *dialect {
 		BoolTrue: "1", BoolFalse: "0",
 		BytesLit: func(b []byte) string { return "HEXTORAW('" + strings.ToUpper(hex.EncodeToString(b)) + "')" },
 	}}
+	d.Size = func(c db.TableColumn) string {
+		switch strings.ToUpper(c.Type) {
+		case "CLOB", "NCLOB", "BLOB": // characters for CLOBs
+			return "DBMS_LOB.GETLENGTH(" + d.Quote(c.Name) + ")"
+		}
+		return ""
+	}
 	d.TimeLit = func(t time.Time, k db.Kind) string {
 		switch k {
 		case db.KindDate:

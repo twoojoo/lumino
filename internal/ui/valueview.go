@@ -59,6 +59,8 @@ type valuePanel struct {
 	embedded bool
 	// noNull tells the columns that can't be NULL (nil = none)
 	noNull func(db.Column) bool
+	// Deferred draws the panel of a value left on the server
+	Deferred func(gtx C, r, c int, d db.Deferred) D
 	// decoded: what a compressed or packed value holds
 	decoded decodeCache
 }
@@ -424,6 +426,22 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 		v.discard()
 		return true
 	}
+	if d, ok := val.(db.Deferred); ok && v.Deferred != nil {
+		v.discard() // shown as a newly selected cell once loaded
+		v.wasEditable = false
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return layout.Inset{Left: 10, Right: 6, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+						layout.Flexed(1, func(gtx C) D { return lbl(gtx, th, fontBold, 12.5, pal.TextBright, col.Name) }),
+						layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.closeBtn, icClose, 15) }),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx C) D { return hline(gtx, pal.Border) }),
+			layout.Flexed(1, func(gtx C) D { return v.Deferred(gtx, r, c, d) }),
+		)
+	}
 	for i := range v.modeBtn {
 		if v.modeBtn[i].Clicked(gtx) {
 			if !keepEdit() {
@@ -694,12 +712,19 @@ func copyMenuItems(a *App, g *DataGrid, cols []db.Column, value func(r, c int) a
 	format := func(f string) func() {
 		return func() {
 			cs, rows := collect()
-			var b bytes.Buffer
-			if err := writeRows(&b, f, cs, rows, lang, ref, true); err != nil {
-				a.flash("Copy: "+err.Error(), true)
+			write := func() {
+				var b bytes.Buffer
+				if err := writeRows(&b, f, cs, rows, lang, ref, true); err != nil {
+					a.flash("Copy: "+err.Error(), true)
+					return
+				}
+				a.copyLater(strings.TrimSuffix(b.String(), "\n"))
+			}
+			if g.Fill != nil {
+				g.Fill(rows, sel.r0, sel.c0, write)
 				return
 			}
-			a.copyLater(strings.TrimSuffix(b.String(), "\n"))
+			write()
 		}
 	}
 	return []*menuItem{

@@ -78,6 +78,27 @@ func NewDialect() *Dialect {
 		LexOpts: LexOptions, Reserved: reserved, KeywordSet: keywords, FuncList: functions, TypeList: types,
 		BytesLit: func(b []byte) string { return `'\x` + hex.EncodeToString(b) + `'::bytea` },
 	}}
+	d.Size = func(c db.TableColumn) string {
+		switch c.Kind {
+		case db.KindBytes:
+			return "octet_length(" + d.Quote(c.Name) + ")"
+		case db.KindText:
+			if db.ShortText(c.Type) {
+				return ""
+			}
+			switch t, _, _ := strings.Cut(strings.ToLower(c.Type), "("); t {
+			case "text", "varchar", "character varying":
+				// neither function reads the TOASTed value
+				return "octet_length(" + d.Quote(c.Name) + ")"
+			}
+			return "pg_column_size(" + d.Quote(c.Name) + ")"
+		case db.KindJSON, db.KindArray, db.KindVector, db.KindOther:
+			// the size as stored (compressed): measuring the text would
+			// read the whole value
+			return "pg_column_size(" + d.Quote(c.Name) + ")"
+		}
+		return ""
+	}
 	d.TimeLit = func(t time.Time, k db.Kind) string {
 		s := d.QuoteString(db.FormatTime(t, k))
 		switch k {

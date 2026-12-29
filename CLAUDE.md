@@ -34,6 +34,9 @@ driver-neutral database API with one adapter per database.
   SSH tunnels, TLS. `Conn.Language()` is the only query-language entry point of UI and AI (lexing, split,
   classify for policies, completion context, browse/count/filter, drop/templates, edit preview, insert export,
   explain); SQL adapters get `SQLLanguage` over their `Dialect` (`db.DialectOf(conn)` for SQL-only code).
+  Large values: `SQLLanguage.BrowseDeferred` (`deferred.go`) leaves the ones above `DeferAbove` on the server when the dialect
+  has a `Size` expression and the table a primary key; they are `db.Deferred` placeholders (never written anywhere: exports
+  and copies load them with `LoadCell`, UI in `internal/ui/deferred.go`). `sqlbase` ends a page of rows early at `maxFetchBytes`.
   `internal/db/sqlx`: line-based lexer + script splitter (dollar quotes, DELIMITER, GO, `/`, SET TERM).
   `internal/db/sqlbase`: database/sql implementation shared by adapters (hooks for cancel, kinds…).
   `internal/db/adapters/*`: postgres, cockroach, mysql (mysql/mariadb/tidb), sqlite (modernc), mssql,

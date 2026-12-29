@@ -2,14 +2,13 @@ package ui
 
 import (
 	"image"
-	"io"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"gioui.org/f32"
 	"gioui.org/font"
-	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -110,8 +109,11 @@ type DataGrid struct {
 	OnDeleteRows  func(rows []int)
 	OnContextMenu func(at image.Point)
 	OnNearEnd     func()
-	OnActivate    func(r, c int) // double click on a read-only cell
-	Empty         string         // text shown without rows
+	// Fill replaces the db.Deferred values of rows (cells copied from r0,
+	// c0) and calls then, unless it fails
+	Fill       func(rows [][]any, r0, c0 int, then func())
+	OnActivate func(r, c int) // double click on a read-only cell
+	Empty      string         // text shown without rows
 }
 
 func newDataGrid(a *App) *DataGrid {
@@ -334,30 +336,57 @@ func (g *DataGrid) copySelection(gtx C, withHeader bool) {
 		return
 	}
 	cols := g.cols()
+	rows := g.cells(s)
+	if slices.ContainsFunc(rows, func(row []any) bool { return slices.ContainsFunc(row, isDeferred) }) && g.Fill != nil {
+		g.Fill(rows, s.r0, s.c0, func() {
+			g.app.copyLaterMsg(tsvText(cols[s.c0:s.c1+1], rows, withHeader), copiedMsg(s))
+		})
+		return
+	}
+	copyText(gtx, tsvText(cols[s.c0:s.c1+1], rows, withHeader))
+	g.app.flash(copiedMsg(s), false)
+}
+
+func copiedMsg(s cellRange) string {
+	return "Copied " + itoa((s.r1-s.r0+1)*(s.c1-s.c0+1)) + " cell(s)"
+}
+
+// cells returns a copy of the values of a (normalized) range.
+func (g *DataGrid) cells(s cellRange) [][]any {
+	var rows [][]any
+	for r := s.r0; r <= s.r1 && r < g.rows(); r++ {
+		var row []any
+		for c := s.c0; c <= s.c1 && c < len(g.cols()); c++ {
+			row = append(row, g.model.Value(r, c))
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+func tsvText(cols []db.Column, rows [][]any, withHeader bool) string {
 	var b strings.Builder
 	if withHeader {
-		for c := s.c0; c <= s.c1; c++ {
-			if c > s.c0 {
+		for c := range cols {
+			if c > 0 {
 				b.WriteByte('\t')
 			}
 			b.WriteString(cols[c].Name)
 		}
 		b.WriteByte('\n')
 	}
-	for r := s.r0; r <= s.r1 && r < g.rows(); r++ {
-		for c := s.c0; c <= s.c1; c++ {
-			if c > s.c0 {
+	for _, row := range rows {
+		for c, v := range row {
+			if c > 0 {
 				b.WriteByte('\t')
 			}
-			if v := g.model.Value(r, c); v != nil {
+			if v != nil {
 				b.WriteString(tsvEscape(db.FormatValue(v, cols[c].Kind)))
 			}
 		}
 		b.WriteByte('\n')
 	}
-	gtx.Execute(clipboard.WriteCmd{Type: "application/text", Data: io.NopCloser(strings.NewReader(strings.TrimSuffix(b.String(), "\n")))})
-	n := (s.r1 - s.r0 + 1) * (s.c1 - s.c0 + 1)
-	g.app.flash("Copied "+itoa(n)+" cell(s)", false)
+	return strings.TrimSuffix(b.String(), "\n")
 }
 
 func tsvEscape(s string) string {
@@ -377,7 +406,7 @@ func (g *DataGrid) beginEdit(gtx C, r, c int) bool {
 	if v != nil {
 		txt = db.FormatValue(v, g.cols()[c].Kind)
 	}
-	if strings.ContainsRune(txt, '\n') || len(txt) > 2000 {
+	if strings.ContainsRune(txt, '\n') || len(txt) > 2000 || isDeferred(v) {
 		// multi-line values are edited in the value panel
 		g.editing = false
 		if g.OnActivate != nil {
@@ -737,6 +766,8 @@ func (g *DataGrid) drawCell(gtx C, th *material.Theme, r image.Rectangle, v any,
 	switch {
 	case v == nil:
 		c, f = pal.Null, fontItalic
+	case isDeferred(v):
+		c, f = pal.TextDim, fontItalic
 	case k.Numeric():
 		align = text.End
 		c = pal.Number

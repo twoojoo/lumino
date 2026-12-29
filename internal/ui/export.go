@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -161,6 +162,9 @@ func jsonValue(v any, k db.Kind) any {
 }
 
 func (rw *rowWriter) write(row []any) error {
+	if i := slices.IndexFunc(row, isDeferred); i >= 0 {
+		return fmt.Errorf("row %d: the value of %s is not loaded", rw.n+1, rw.cols[i].Name)
+	}
 	switch rw.format {
 	case "csv", "tsv", "tsv-noheader":
 		// NULL is an empty field, an empty string is "" (csv.Writer can't
@@ -401,6 +405,7 @@ func (d *ExportDialog) start() {
 			docs = append(docs, doc)
 		}
 	}
+	cells := d.rs.cells
 	all, query, schema := d.all, d.query, d.schema
 	cs := a.connState(d.connID)
 	conn := cs.conn
@@ -432,8 +437,31 @@ func (d *ExportDialog) start() {
 				if err != nil {
 					return err
 				}
+				var cs db.Session // reads the large values
+				defer func() {
+					if cs != nil {
+						cs.Close()
+					}
+				}()
 				for i, r := range rows {
 					var err error
+					for c, v := range r {
+						if !isDeferred(v) || cells == nil {
+							continue
+						}
+						if cs == nil {
+							if cs, err = cells.session(ctx); err != nil {
+								return err
+							}
+						}
+						if v, err = cells.load(ctx, cs, r, c); err != nil {
+							return fmt.Errorf("row %d: %w", i+1, err)
+						}
+						if &r[0] == &rows[i][0] {
+							r = slices.Clone(r) // not kept in memory
+						}
+						r[c] = v
+					}
 					if isDocs {
 						err = rw.writeDoc(docs[i], enc)
 					} else {
