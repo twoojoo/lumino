@@ -12,7 +12,7 @@
 {{range .Installs}}<section class="install" id="{{.OS}}">
   <h2>{{.Name}}</h2>
   <p>{{.Where}}</p>
-  <div class="cmd"><pre tabindex="0"><code data-prompt="{{if eq .OS "windows"}}&gt;{{else}}${{end}}">{{.Command}}</code></pre><button type="button" class="copy" aria-live="polite" hidden>Copy</button></div>
+  <div class="cmd"><pre tabindex="0"><code data-prompt="{{if eq .OS "windows"}}&gt;{{else}}${{end}}">{{.Command}}</code></pre><button type="button" class="copy" title="Copy" aria-live="polite" hidden><svg class="i-copy" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg><svg class="i-done" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg><span>Copy</span></button></div>
   <p class="muted">{{.Note}}</p>
 </section>
 {{end}}</div>
@@ -41,20 +41,21 @@ unpacked an AppImage or a .zip yourself, delete that copy afterwards. Prefer a p
   buttons.forEach(function (b) { b.addEventListener("click", function () { show(b.dataset.os); }); });
 
   document.querySelectorAll(".copy").forEach(function (b) {
-    var code = b.parentNode.querySelector("code"), timer;
+    var code = b.parentNode.querySelector("code"), label = b.querySelector("span"), timer;
     b.hidden = false;
-    function done(text) {
-      b.textContent = text;
+    function done(text, state) { // the label is for screen readers, except the hint of "manual"
+      label.textContent = text;
+      b.dataset.state = state;
       clearTimeout(timer);
-      timer = setTimeout(function () { b.textContent = "Copy"; }, 2000);
+      timer = setTimeout(function () { label.textContent = "Copy"; delete b.dataset.state; }, 2000);
     }
     b.addEventListener("click", function () {
       function select() { // no clipboard access: leave it selected
         getSelection().selectAllChildren(code);
-        done("Press Ctrl/⌘ C");
+        done("Press Ctrl/⌘ C", "manual");
       }
       if (!navigator.clipboard) return select();
-      navigator.clipboard.writeText(code.textContent).then(function () { done("Copied"); }, select);
+      navigator.clipboard.writeText(code.textContent).then(function () { done("Copied", "done"); }, select);
     });
   });
 })();

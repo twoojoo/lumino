@@ -199,10 +199,17 @@ button:hover { color: var(--bright); }
   background: radial-gradient(50% 50% at 50% 50%, var(--glow), transparent); }
 .cmd::after { content: ""; position: absolute; top: 0; left: 8%; right: 8%; height: 1px;
   background: linear-gradient(90deg, transparent, var(--gold), transparent); }
-.cmd pre { margin: 0; padding: 28px 130px 28px 28px; font-size: 1.08rem; box-shadow: var(--shadow); }
+.cmd pre { margin: 0; padding: 28px 72px 28px 28px; font-size: 1.08rem; box-shadow: var(--shadow); }
 .cmd code::before { content: attr(data-prompt) " "; color: var(--fn); user-select: none; }
-.cmd .copy { position: absolute; top: 50%; right: 18px; translate: 0 -50%; padding: 8px 18px; font-size: .95rem; font-weight: 600; background: var(--gold); color: var(--on-gold); }
-.cmd .copy:hover { opacity: .86; }
+.cmd .copy { position: absolute; top: 50%; right: 18px; translate: 0 -50%; padding: 8px; color: var(--dim); }
+.cmd .copy:hover { color: var(--bright); }
+.cmd .copy:focus-visible { outline-offset: 0; }
+.copy svg { display: block; }
+.copy .i-done, .copy[data-state] .i-copy { display: none; }
+.copy[data-state="done"] .i-done { display: block; color: var(--fn); }
+.copy:not([data-state="manual"]) span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* no clipboard access: the hint covers the end of the command */
+.cmd .copy[data-state="manual"] { background: var(--panel); color: var(--bright); font-size: .95rem; }
 .install-more { margin: 40px auto 0; max-width: 760px; text-align: center; }
 
 footer { padding: 48px 0 56px; }
@@ -233,8 +240,8 @@ footer .muted { grid-column: 1 / -1; font-size: .85rem; max-width: 90ch; }
   /* keep the window readable: show its left part at a larger size */
   .stage { width: auto; margin-inline: 20px 0; }
   .os-pick button { padding: 7px 13px; }
-  .cmd pre { padding: 22px 22px 76px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .cmd .copy { top: auto; bottom: 18px; translate: none; }
+  .cmd pre { padding: 22px 60px 22px 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .cmd .copy { right: 12px; }
   .stage img { width: 760px; max-width: none; border-radius: 12px 0 0 12px; }
   .facts div, .facts div:first-child { padding: 14px 0; border: 0; }
   .facts div + div { border-top: 1px solid var(--line); }
