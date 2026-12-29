@@ -103,19 +103,13 @@ main > .names { margin-top: clamp(36px, 4.5vw, 60px); position: relative; displa
 .belt a { color: var(--text); text-decoration: none; }
 .belt a:hover, .belt a:focus-visible { color: var(--bright); }
 .belt a:focus-visible { outline-offset: 1px; }
-.names:has(.belt :focus-visible, :checked) .belt ul { animation-play-state: paused; }
+.names:has(.belt :focus-visible) .belt ul { animation-play-state: paused; }
 @keyframes belt { to { transform: translateX(-100%); } }
-/* pause / play */
-.hold { position: absolute; right: 8px; top: 50%; translate: 0 -50%; display: grid; }
-.hold input { appearance: none; width: 32px; height: 32px; margin: 0; cursor: pointer; display: grid; place-items: center; color: var(--dim); }
-.hold input:hover { color: var(--bright); }
-.hold input::before { content: ""; width: 10px; height: 12px; border-inline: 3px solid currentColor; }
-.hold input:checked::before { border: 0; width: 11px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
 @media (prefers-reduced-motion: reduce) {
   .belt { mask-image: none; max-width: 1000px; margin: 0 auto; padding: 0 20px; }
   .belt ul { animation: none; flex: 1; min-width: 0; flex-wrap: wrap; justify-content: center; }
   .belt li { margin: 0 16px; }
-  .belt ul + ul, .hold { display: none; }
+  .belt ul + ul { display: none; }
 }
 
 .shows { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(64px, 8vw, 104px) 32px; }
