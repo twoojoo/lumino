@@ -928,14 +928,16 @@ print("inserted", db.shell_t.countDocuments({}))`)
 		}
 		// many batches inserted in parallel; a duplicate _id stops the import
 		// with the numbers of the batch where it showed up (either, as they
-		// run at the same time), the count is what went in
+		// run at the same time), the count is what went in. Counted with a
+		// filter: without one it is the server's estimate, late on FerretDB
+		const every = `{_id: {$gte: 0}}`
 		var big bytes.Buffer
 		for i := 1; i <= 5500; i++ {
 			fmt.Fprintf(&big, "{\"_id\": %d, \"v\": %d}\n", i, i%7)
 		}
 		var last int64
 		n, err := tools.Import(ctx, ref("import_t"), bytes.NewReader(big.Bytes()), db.ImportOptions{Format: "json", Drop: true}, func(k int64) { last = k })
-		if err != nil || n != 5500 || last != 5500 || count(t, s, "import_t", `{}`) != "5500" {
+		if err != nil || n != 5500 || last != 5500 || count(t, s, "import_t", every) != "5500" {
 			t.Fatalf("parallel import: %d %d %v", n, last, err)
 		}
 		big.Reset()
@@ -947,7 +949,7 @@ print("inserted", db.shell_t.countDocuments({}))`)
 			fmt.Fprintf(&big, "{\"_id\": %d}\n", id)
 		}
 		n, err = tools.Import(ctx, ref("import_t"), bytes.NewReader(big.Bytes()), db.ImportOptions{Format: "json", Drop: true}, nil)
-		if err == nil || !strings.Contains(err.Error(), "documents 1001-1500") && !strings.Contains(err.Error(), "documents 1-1000") || n != 1499 || count(t, s, "import_t", `{}`) != "1499" {
+		if err == nil || !strings.Contains(err.Error(), "documents 1001-1500") && !strings.Contains(err.Error(), "documents 1-1000") || n != 1499 || count(t, s, "import_t", every) != "1499" {
 			t.Fatalf("import with a duplicate: %d %v", n, err)
 		}
 		exec(t, s, `db.import_t.drop()`)
