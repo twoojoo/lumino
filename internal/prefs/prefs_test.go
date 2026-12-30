@@ -70,6 +70,21 @@ func TestMoveAndRemove(t *testing.T) {
 	}
 }
 
+func TestWarnUnfiltered(t *testing.T) {
+	t.Setenv("LUMINO_CONFIG_DIR", t.TempDir())
+	p := Load()
+	if !p.WarnUnfiltered() {
+		t.Fatal("off by default")
+	}
+	p.SetWarnUnfiltered(false)
+	if err := p.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if Load().WarnUnfiltered() {
+		t.Fatal("not saved")
+	}
+}
+
 func contains(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {

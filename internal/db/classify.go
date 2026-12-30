@@ -44,6 +44,96 @@ func (k StmtKind) Modifies() bool { return k >= StmtWrite }
 // "SELECT 1 DELETE FROM t" as two statements) is a write. Words used as
 // names (t.update, AS load, a column "lock" in a select list) are not verbs.
 func Classify(stmt string, o *sqlx.Options) StmtKind {
+	k, _ := classify(stmt, o)
+	return k
+}
+
+// Unfiltered reports whether running stmt updates or deletes every row of a
+// table: an UPDATE or DELETE without its own WHERE, wherever it is (CTEs,
+// batches, EXPLAIN ANALYZE). DROP and TRUNCATE don't count: they say it.
+func Unfiltered(stmt string, o *sqlx.Options) bool {
+	_, all := classify(stmt, o)
+	return all
+}
+
+// UnfilteredWriter is implemented by languages that can tell the statements
+// changing a whole table.
+type UnfilteredWriter interface {
+	Unfiltered(stmt string) bool
+}
+
+// IsUnfiltered reports whether stmt updates or deletes every row (document)
+// of a table (collection) because it has no condition.
+func IsUnfiltered(l Language, stmt string) bool {
+	u, ok := l.(UnfilteredWriter)
+	return ok && u.Unfiltered(stmt)
+}
+
+// unfilteredDML looks for an UPDATE or DELETE without a WHERE at its own
+// depth before it ends (";", the parenthesis around it, the next statement
+// of a batch without separators).
+func unfilteredDML(toks []ctok) bool {
+	word := func(i int) string {
+		if i < 0 || i >= len(toks) || toks[i].kind != sqlx.TWord {
+			return ""
+		}
+		return toks[i].text
+	}
+	// verb: the word starts a statement
+	verb := func(i int) bool {
+		w := cword{text: toks[i].text}
+		if i+1 < len(toks) {
+			w.next, w.nextKind = toks[i+1].text, toks[i+1].kind
+		}
+		if i > 0 && toks[i-1].text == "." || w.next == "." {
+			return false
+		}
+		return w.text == "SELECT" || w.verbLike()
+	}
+	merge := slices.ContainsFunc(toks, func(t ctok) bool { return t.kind == sqlx.TWord && t.text == "MERGE" })
+	for i := range toks {
+		if w := word(i); w != "UPDATE" && w != "DELETE" {
+			continue
+		}
+		switch prev := word(i - 1); {
+		case prev == "AS" || prev == "FOR" || prev == "KEY" || prev == "ON":
+			continue // an alias, row locks, ON DUPLICATE KEY UPDATE
+		case prev == "DO" && word(i+1) == "SET" || prev == "THEN" && merge:
+			continue // ON CONFLICT DO UPDATE, MERGE: only the rows matched
+		}
+		if i > 0 && !verb(i) || word(i+1) == "STATISTICS" {
+			continue
+		}
+		depth, where := toks[i].depth, false
+	scan:
+		for j := i + 1; j < len(toks); j++ {
+			t := toks[j]
+			switch {
+			case t.depth < depth || t.text == ";" && t.depth == depth:
+				break scan
+			case t.depth > depth || t.kind != sqlx.TWord:
+				continue
+			case t.text == "WHERE":
+				where = true
+				break scan
+			}
+			switch t.text {
+			case "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "EXEC", "EXECUTE", "DROP", "TRUNCATE":
+				if verb(j) && word(j-1) != "AS" {
+					break scan
+				}
+			}
+		}
+		if !where {
+			return true
+		}
+	}
+	return false
+}
+
+// classify is Classify, also telling whether the statement updates or
+// deletes every row of a table.
+func classify(stmt string, o *sqlx.Options) (_ StmtKind, unfiltered bool) {
 	toks := classifyTokens(stmt, o, 0)
 	var ws []cword
 	for i, t := range toks {
@@ -60,7 +150,7 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 		ws = append(ws, w)
 	}
 	if len(ws) == 0 && !slices.ContainsFunc(toks, func(t ctok) bool { return t.text != ";" }) {
-		return StmtRead // comments only
+		return StmtRead, false // comments only
 	}
 	// a statement starts with a keyword: anything else is text the lexer
 	// doesn't understand ([proc] 'arg' is a call on SQL Server)
@@ -69,11 +159,11 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 			break
 		}
 		if t.text != ";" && t.text != "(" {
-			return StmtWrite
+			return StmtWrite, false
 		}
 	}
 	if len(ws) == 0 {
-		return StmtWrite
+		return StmtWrite, false
 	}
 	words := make([]string, len(ws))
 	for i, w := range ws {
@@ -82,10 +172,10 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 	k := classifyFirst(words, ws, stmt)
 	switch words[0] {
 	case "SHOW", "LIST", "HELP":
-		return k // SHOW CREATE TABLE … only reports
+		return k, false // SHOW CREATE TABLE … only reports
 	case "EXPLAIN", "DESCRIBE", "DESC":
 		if !slices.Contains(words, "ANALYZE") && !slices.Contains(words, "ANALYSE") {
-			return k // a plain plan doesn't run the statement
+			return k, false // a plain plan doesn't run the statement
 		}
 	}
 	definer := words[0] == "CREATE" || words[0] == "ALTER" || words[0] == "GRANT" || words[0] == "REVOKE" || words[0] == "DENY"
@@ -116,7 +206,10 @@ func Classify(stmt string, o *sqlx.Options) StmtKind {
 			k = max(k, StmtWrite)
 		}
 	}
-	return k
+	if !definer && unfilteredDML(toks) {
+		return StmtDestructive, true
+	}
+	return k, false
 }
 
 // verbLike reports whether a word is used as a statement verb: followed by

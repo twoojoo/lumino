@@ -60,6 +60,9 @@ type Prefs struct {
 	// OrderByPK: table data is sorted by primary key unless a column is
 	// sorted (nil = on).
 	OrderByPK *bool `json:"orderByPrimaryKey,omitempty"`
+	// WarnUnfilteredWrites: consoles confirm UPDATE and DELETE without WHERE
+	// on connections that aren't protected too (nil = on).
+	WarnUnfilteredWrites *bool `json:"warnUnfilteredWrites,omitempty"`
 	// ValuePanelWidth is the width of the value panel drawer (px, 0 = default).
 	ValuePanelWidth int `json:"valuePanelWidth,omitempty"`
 	FontSize        int `json:"fontSize,omitempty"` // editor/grid font size (default 13)
@@ -197,6 +200,16 @@ func (p *Prefs) OrderByPrimaryKey() bool { return p.OrderByPK == nil || *p.Order
 
 // SetOrderByPrimaryKey turns the default primary key order on or off.
 func (p *Prefs) SetOrderByPrimaryKey(on bool) { p.OrderByPK = &on }
+
+// WarnUnfiltered reports whether UPDATE and DELETE without WHERE are
+// confirmed on every connection (default on).
+func (p *Prefs) WarnUnfiltered() bool {
+	return p.WarnUnfilteredWrites == nil || *p.WarnUnfilteredWrites
+}
+
+// SetWarnUnfiltered turns that confirmation on or off. Protected connections
+// always confirm.
+func (p *Prefs) SetWarnUnfiltered(on bool) { p.WarnUnfilteredWrites = &on }
 
 // SetUpdates turns release checks on or off.
 func (p *Prefs) SetUpdates(on bool) { p.CheckUpdates = &on }

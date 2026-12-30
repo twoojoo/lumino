@@ -15,6 +15,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/op/clip"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
@@ -61,18 +62,25 @@ type valuePanel struct {
 	noNull func(db.Column) bool
 	// Deferred draws the panel of a value left on the server
 	Deferred func(gtx C, r, c int, d db.Deferred) D
+	// row is the other tab of the panel, the whole record (nil = none)
+	row     *rowPanel
+	rowTab  bool
+	tabBtns [2]widget.Clickable
 	// decoded: what a compressed or packed value holds
 	decoded decodeCache
 }
 
 // pendingEdit reports whether the panel holds an edit not applied yet.
 func (v *valuePanel) pendingEdit() bool {
-	return v.open && v.wasEditable && (v.edited || v.mode == 1 && v.jsonChanged && v.jed.Text() != v.shown)
+	return v.open && v.row != nil && v.row.changed() || v.open && v.wasEditable && (v.edited || v.mode == 1 && v.jsonChanged && v.jed.Text() != v.shown)
 }
 
 // flush applies the pending edit to its cell; false when it was rejected
 // (the text stays in the panel).
 func (v *valuePanel) flush() bool {
+	if v.row != nil && !v.row.flush() {
+		return false
+	}
 	if !v.pendingEdit() || v.flushFn == nil {
 		return true
 	}
@@ -96,7 +104,43 @@ func (v *valuePanel) wantsEscape(gtx C) bool {
 }
 
 // discard drops the pending edit.
-func (v *valuePanel) discard() { v.edited, v.jsonChanged, v.r, v.c = false, false, -1, -1 }
+func (v *valuePanel) discard() {
+	v.edited, v.jsonChanged, v.r, v.c = false, false, -1, -1
+	if v.row != nil {
+		v.row.stop()
+	}
+}
+
+// selectTab switches between the value and the row, keeping the edit of the
+// other one as a pending change.
+func (v *valuePanel) selectTab(row bool) bool {
+	if v.row == nil || v.open && v.rowTab != row && !v.flush() {
+		return v.row == nil
+	}
+	v.rowTab = row
+	return true
+}
+
+// show opens the panel on the selected cell, showRow on its record.
+func (v *valuePanel) show() {
+	if v.selectTab(false) {
+		v.open = true
+	}
+}
+
+func (v *valuePanel) showRow() {
+	if v.selectTab(true) {
+		v.open = true
+	}
+}
+
+func (v *valuePanel) toggleRow() {
+	if v.open && v.rowTab {
+		v.toggle()
+		return
+	}
+	v.showRow()
+}
 
 func newValuePanel(a *App) *valuePanel {
 	v := &valuePanel{app: a, r: -1, c: -1, manualCol: -1}
@@ -108,7 +152,7 @@ func newValuePanel(a *App) *valuePanel {
 }
 
 func (v *valuePanel) focused(gtx C) bool {
-	return v.open && (gtx.Focused(&v.ed) || v.jed.Focused(gtx))
+	return v.open && (gtx.Focused(&v.ed) || v.jed.Focused(gtx) || v.row != nil && v.row.focused(gtx))
 }
 
 // editorText is the text of the editor of the current mode.
@@ -285,6 +329,9 @@ func (v *valuePanel) layoutWith(gtx C, g *DataGrid, get func(r, c int) (any, db.
 		// closed (button, toggle…): an abandoned edit must not be written
 		// when the panel reopens
 		v.edited, v.r, v.c = false, -1, -1
+		if v.row != nil {
+			v.row.stop()
+		}
 		return g.Layout(gtx)
 	}
 	if v.width == 0 {
@@ -363,6 +410,38 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 	if v.closeBtn.Clicked(gtx) {
 		v.toggle()
 	}
+	if v.row != nil {
+		for i := range v.tabBtns {
+			if v.tabBtns[i].Clicked(gtx) {
+				v.selectTab(i == 1)
+			}
+		}
+		tab := 0
+		if v.rowTab {
+			tab = 1
+		}
+		strip := func(gtx C) D {
+			return layout.Inset{Left: 8, Right: 6, Top: 6, Bottom: 2}.Layout(gtx, func(gtx C) D {
+				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+					layout.Rigid(func(gtx C) D { return segmented(gtx, th, v.tabBtns[:], []string{"Value", "Row"}, tab) }),
+					layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 1)} }),
+					layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.closeBtn, icClose, 15) }),
+				)
+			})
+		}
+		m := op.Record(gtx.Ops)
+		sg := gtx
+		sg.Constraints.Min.Y = 0
+		d := strip(sg)
+		m.Stop().Add(gtx.Ops)
+		defer op.Offset(image.Pt(0, d.Size.Y)).Push(gtx.Ops).Pop()
+		gtx.Constraints.Max.Y = max(0, gtx.Constraints.Max.Y-d.Size.Y)
+		gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
+		if v.rowTab {
+			v.row.layout(gtx, v, g, get)
+			return D{Size: gtx.Constraints.Max.Add(image.Pt(0, d.Size.Y))}
+		}
+	}
 	model := modelID(g)
 	if v.edited && v.r >= 0 && v.dropEdit(model, g, get) {
 		// the cell the edit belongs to is gone or now holds another record
@@ -434,7 +513,12 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 				return layout.Inset{Left: 10, Right: 6, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Flexed(1, func(gtx C) D { return lbl(gtx, th, fontBold, 12.5, pal.TextBright, col.Name) }),
-						layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.closeBtn, icClose, 15) }),
+						layout.Rigid(func(gtx C) D {
+							if v.row != nil {
+								return D{}
+							}
+							return iconOnly(gtx, &v.closeBtn, icClose, 15)
+						}),
 					)
 				})
 			}),
@@ -562,7 +646,7 @@ func (v *valuePanel) layoutPanel(gtx C, g *DataGrid, get func(r, c int) (any, db
 					}),
 					layout.Rigid(func(gtx C) D { return iconOnly(gtx, &v.copyBtn, icCopyText, 15) }),
 					layout.Rigid(func(gtx C) D {
-						if v.embedded {
+						if v.embedded || v.row != nil {
 							return D{}
 						}
 						return iconOnly(gtx, &v.closeBtn, icClose, 15)
@@ -718,7 +802,11 @@ func copyMenuItems(a *App, g *DataGrid, cols []db.Column, value func(r, c int) a
 					a.flash("Copy: "+err.Error(), true)
 					return
 				}
-				a.copyLater(strings.TrimSuffix(b.String(), "\n"))
+				text := strings.TrimSuffix(b.String(), "\n")
+				if f == "tsv" || f == "tsv-noheader" {
+					a.gridClip = &gridClip{text: text, cols: cs, rows: rows, header: f == "tsv"}
+				}
+				a.copyLater(text)
 			}
 			if g.Fill != nil {
 				g.Fill(rows, sel.r0, sel.c0, write)

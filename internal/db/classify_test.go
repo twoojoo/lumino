@@ -12,10 +12,10 @@ func TestClassify(t *testing.T) {
 		"select * from t":            StmtRead,
 		"-- c\nSELECT 1":             StmtRead,
 		"select a into new_t from t": StmtWrite,
-		"WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x": StmtWrite,
+		"WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x": StmtDestructive,
 		"with x as (select 1) select * from x":                  StmtRead,
 		"explain select 1":                                      StmtRead,
-		"explain analyze delete from t":                         StmtWrite,
+		"explain analyze delete from t":                         StmtDestructive,
 		"delete from t":                                         StmtDestructive,
 		"delete from t where id = 1":                            StmtWrite,
 		"update t set a = 1":                                    StmtDestructive,
@@ -33,7 +33,7 @@ func TestClassify(t *testing.T) {
 		"pragma table_info(t)":                                  StmtRead,
 		"pragma foreign_keys = on":                              StmtWrite,
 		// bypasses found in review
-		"SELECT 1 DELETE FROM t":                                 StmtWrite,
+		"SELECT 1 DELETE FROM t":                                 StmtDestructive,
 		"SELECT 1\nDROP TABLE t":                                 StmtDestructive,
 		"WITH a AS (SELECT 1) SELECT * INTO t2 FROM a":           StmtWrite,
 		"SELECT * FROM t INTO OUTFILE '/tmp/x'":                  StmtWrite,
@@ -90,7 +90,7 @@ func TestClassifyDialects(t *testing.T) {
 		"SELECT t.update, t.delete FROM t":                StmtRead,
 		"SELECT c AS execute, rename FROM my.load":        StmtRead,
 		"SELECT merge FROM t ORDER BY copy":               StmtRead,
-		"SELECT 1 DELETE FROM t":                          StmtWrite,
+		"SELECT 1 DELETE FROM t":                          StmtDestructive,
 		"SELECT 1 LOCK TABLE t":                           StmtWrite,
 		"SELECT setval FROM t":                            StmtRead,
 		"SELECT setval('s', 1)":                           StmtWrite,
@@ -128,6 +128,59 @@ func TestClassifyHidden(t *testing.T) {
 	} {
 		if got := Classify(c.q, c.o); (got == StmtRead) != c.read {
 			t.Errorf("%q: %v", c.q, got)
+		}
+	}
+}
+
+func TestUnfiltered(t *testing.T) {
+	pg := &sqlx.Options{DollarQuotes: true}
+	ms := &sqlx.Options{Brackets: true, AtParams: true, GoBatches: true}
+	for _, c := range []struct {
+		o    *sqlx.Options
+		q    string
+		want bool
+	}{
+		{pg, "DELETE FROM t", true},
+		{pg, "DELETE FROM t;", true},
+		{pg, "update t set a = (select 1 from x where 1 = 1)", true},
+		{pg, "WITH x AS (SELECT 1 WHERE true) DELETE FROM t", true},
+		{pg, "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d WHERE id = 1", true},
+		{pg, "EXPLAIN ANALYZE DELETE FROM t", true},
+		{pg, "BEGIN DELETE FROM t; SELECT 1 FROM t WHERE a = 1; END", true},
+		{pg, "UPDATE t SET a = 1 LIMIT 1", true},
+		{ms, "SELECT * FROM a WHERE x = 1 DELETE FROM t", true},
+		{ms, "DELETE FROM a WHERE x = 1 DELETE FROM b", true},
+		{ms, "UPDATE a SET x = 1 SELECT * FROM a WHERE x = 1", true},
+		{ms, "DELETE [t]", true},
+
+		{pg, "DELETE FROM t WHERE id = 1", false},
+		{pg, "DELETE FROM t WHERE CURRENT OF c", false},
+		{pg, "UPDATE t SET a = 1 FROM b WHERE t.id = b.id", false},
+		{pg, "UPDATE t SET a = (SELECT max(b) FROM u) WHERE id = 1", false},
+		{pg, "WITH d AS (DELETE FROM t WHERE id = 1 RETURNING *) SELECT * FROM d", false},
+		{pg, "WITH x AS (SELECT 1) UPDATE t SET a = 1 WHERE id = 1", false},
+		{pg, "INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1", false},
+		{pg, "INSERT INTO t VALUES (1) ON DUPLICATE KEY UPDATE a = 1", false},
+		{pg, "SELECT * FROM t FOR UPDATE", false},
+		{pg, "SELECT * FROM t FOR UPDATE OF t", false},
+		{pg, "SELECT * FROM t FOR NO KEY UPDATE SKIP LOCKED", false},
+		{pg, "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET a = 1 WHEN NOT MATCHED THEN DELETE", false},
+		{pg, "EXPLAIN DELETE FROM t", false},
+		{pg, "DROP TABLE t", false},
+		{pg, "TRUNCATE t", false},
+		{pg, "CREATE TABLE t (a int REFERENCES u ON DELETE CASCADE ON UPDATE CASCADE)", false},
+		{pg, "CREATE TRIGGER x AFTER DELETE ON t EXECUTE FUNCTION f()", false},
+		{pg, "ALTER TABLE t ADD FOREIGN KEY (a) REFERENCES u ON DELETE SET NULL", false},
+		{pg, "GRANT DELETE ON t TO u", false},
+		{pg, "SELECT 'DELETE FROM t'", false},
+		{ms, "UPDATE STATISTICS t", false},
+		{ms, "DELETE FROM a WHERE x = 1 SELECT 1", false},
+	} {
+		if got := Unfiltered(c.q, c.o); got != c.want {
+			t.Errorf("%q: %v", c.q, got)
+		}
+		if c.want && Classify(c.q, c.o) != StmtDestructive {
+			t.Errorf("%q: %s", c.q, Classify(c.q, c.o))
 		}
 	}
 }

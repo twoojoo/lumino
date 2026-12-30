@@ -59,6 +59,7 @@ type ValueWrapper interface {
 // BuildChange renders a change as a statement with bind parameters, or,
 // with literal, as a self-contained statement for previews.
 func BuildChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, []any) {
+	ch = resolveSpecials(ch)
 	if cb, ok := d.(ChangeBuilder); ok {
 		return cb.BuildChange(ref, ch, literal)
 	}

@@ -92,6 +92,7 @@ var (
 	icHistory    = mustIcon(icons.ActionHistory)
 	icBack       = mustIcon(icons.NavigationArrowBack)
 	icOK         = mustIcon(icons.ActionCheckCircle)
+	icFollow     = mustIcon(icons.NavigationArrowForward)
 	icFilter     = mustIcon(icons.ContentFilterList)
 	icLock       = mustIcon(icons.ActionLock)
 	icSun        = mustIcon(icons.ImageBrightness7)

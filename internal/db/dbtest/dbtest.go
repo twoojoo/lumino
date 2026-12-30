@@ -597,6 +597,9 @@ func Run(t *testing.T, tg Target) {
 	t.Run("LargeValues", func(t *testing.T) { largeValues(t, ctx, conn, &tg) })
 	t.Run("RowEdit", func(t *testing.T) { rowEdit(t, ctx, conn, &tg) })
 	t.Run("TypesRoundTrip", func(t *testing.T) { typesRoundTrip(t, ctx, conn, &tg) })
+	t.Run("SpecialValues", func(t *testing.T) { specialValues(t, ctx, conn, &tg) })
+	t.Run("DuplicateRow", func(t *testing.T) { duplicateRow(t, ctx, conn, &tg) })
+	t.Run("FollowForeignKeys", func(t *testing.T) { followForeignKeys(t, ctx, conn, &tg) })
 	t.Run("Script", func(t *testing.T) { script(t, ctx, conn, &tg) })
 }
 

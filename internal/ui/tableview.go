@@ -118,11 +118,16 @@ func (t *tableData) set(r, c int, v any) {
 	t.edits[i][c] = cellEdit{v}
 }
 
+func isSpecial(v any) bool {
+	_, ok := v.(db.Special)
+	return ok
+}
+
 func sameCell(a, b any, k db.Kind) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
-	if isDeferred(a) || isDeferred(b) {
+	if isDeferred(a) || isDeferred(b) || isSpecial(a) || isSpecial(b) {
 		return false
 	}
 	return db.FormatValue(a, k) == db.FormatValue(b, k)
@@ -353,18 +358,34 @@ func newTableTab(a *App, st prefs.TabState) *TableTab {
 	t.value = newValuePanel(a)
 	t.grid.OnSort = t.sortBy
 	t.grid.OnNearEnd = func() {
-		if t.data != nil && t.data.rs.more && !t.data.rs.fetching {
-			t.data.rs.fetchMore(a, a.prefs.Fetch(), false, nil)
+		// new rows follow the loaded ones: more of these would move the
+		// new ones under the selection and the open editors
+		if t.data != nil && t.data.rs.more && !t.data.rs.fetching && len(t.data.inserted) == 0 {
+			t.fetchMore()
 		}
 	}
 	t.grid.Editable = t.editable
 	t.grid.OnEdit = func(r, c int, s string) bool { return t.setText(r, c, s, false) }
-	t.grid.OnSetNull = func(r, c int) { t.setText(r, c, "", true) }
+	t.grid.OnSetNull = func(int, int) {
+		if s, ok := t.grid.Selection(); ok {
+			t.nullCells(rowsOf(s), s.c0, s.c1)
+		}
+	}
+	t.grid.OnPaste, t.grid.OnDuplicate = t.paste, t.duplicateRows
+	t.grid.Link, t.grid.OnLink = t.hasLink, t.followLink
+	t.grid.OnRowPanel = func() { t.value.toggleRow() }
 	t.grid.OnDeleteRows = t.deleteRows
 	t.grid.OnContextMenu = t.gridMenu
-	t.grid.OnActivate = func(r, c int) { t.value.open = true }
+	t.grid.OnActivate = func(r, c int) { t.value.show() }
 	t.grid.Fill = t.fillCells
 	t.value.Deferred = t.layoutDeferred
+	t.value.row = newRowPanel(a)
+	t.value.row.blocked, t.value.row.set = t.cellBlocked, t.setColumn
+	t.value.row.link, t.value.row.onLink = t.hasLink, t.followLink
+	t.value.row.load, t.value.row.loading = t.loadCell, t.cellLoading
+	t.value.row.menu = func(rows []int, c int) {
+		a.overlay = &ContextMenu{app: a, at: a.pointer, items: t.valueItems(rows, c, c), sel: -1}
+	}
 	t.ddl = newCodeEditor(a, "")
 	t.ddl.ReadOnly = true
 	for i := range t.structGrids {
@@ -557,18 +578,28 @@ func (t *TableTab) filterBy(cond string, only bool) {
 // made while others load would be lost.
 func (t *TableTab) settled() bool { return !t.running && !t.wantRun && t.loadErr == nil }
 
-func (t *TableTab) editable(r, c int) bool {
-	if t.data == nil || t.info == nil || t.saving || !t.settled() || !t.ref.Type.Writable() || r < 0 || r >= t.data.Rows() || c < 0 || c >= len(t.data.rs.cols) || t.a.connReadOnly(t.connID) {
-		return false
-	}
-	caps := t.cs().caps()
-	if t.data.RowState(r) == rowInserted {
-		return caps.Insert
-	}
-	if !caps.Update || len(t.info.PrimaryKey) == 0 || t.data.RowState(r) == rowDeleted {
-		return false
-	}
-	return true
+func (t *TableTab) editable(r, c int) bool { return t.cellBlocked(r, c) == "" }
+
+// fetchMore loads the next rows. New rows added meanwhile come after them:
+// the selection and the open editor follow theirs.
+func (t *TableTab) fetchMore() {
+	data, had := t.data, len(t.data.rs.rows)
+	data.rs.fetchMore(t.a, t.a.prefs.Fetch(), false, func() {
+		n := len(data.rs.rows) - had
+		if t.data != data || len(data.inserted) == 0 || n == 0 {
+			return
+		}
+		for _, r := range []*int{&t.grid.sel.r0, &t.grid.sel.r1, &t.grid.editR, &t.value.r} {
+			if *r >= had {
+				*r += n
+			}
+		}
+		for i := range t.value.row.rows {
+			if t.value.row.rows[i] >= had {
+				t.value.row.rows[i] += n
+			}
+		}
+	})
 }
 
 // readOnlyReason explains why the data can't be edited ("" = editable).
@@ -880,30 +911,18 @@ func (t *TableTab) pkSortCol() int {
 
 // setText applies a grid edit (parsed for the column kind).
 func (t *TableTab) setText(r, c int, s string, null bool) bool {
-	if t.data == nil || !t.editable(r, c) {
-		t.a.flash("This cell can't be edited now", true)
-		return false
-	}
-	if null {
-		t.data.set(r, c, nil)
+	err := t.setCell(r, c, s, null)
+	switch {
+	case err == nil:
 		return true
-	}
-	if isDeferred(t.data.Value(r, c)) {
+	case t.cellBlocked(r, c) != "":
+		t.a.flash("This cell can't be edited: "+err.Error(), true)
+	case err == errNotLoaded:
 		t.a.flash("Load the value before editing it", true)
-		return false
+	default:
+		t.a.flash(t.data.rs.cols[c].Name+": "+err.Error()+" (Esc restores the value)", true)
 	}
-	col := t.data.rs.cols[c]
-	kind := col.Kind
-	if tc, ok := t.info.Column(col.Name); ok && tc.Kind != db.KindOther {
-		kind = tc.Kind
-	}
-	v, err := db.ParseValue(s, kind)
-	if err != nil {
-		t.a.flash(col.Name+": "+err.Error()+" (Esc restores the value)", true)
-		return false
-	}
-	t.data.set(r, c, v)
-	return true
+	return false
 }
 
 // openEdit reports whether a cell editor or the value panel holds a change
@@ -1447,15 +1466,18 @@ func (t *TableTab) gridMenu(at image.Point) {
 	items := copyMenuItems(a, t.grid, t.data.rs.cols, t.data.Value, t.cs().language(), t.ref)
 	items = append(items, &menuItem{sep: true})
 	if t.editable(sel.r1, sel.c1) {
-		r, c := sel.r1, sel.c1
 		items = append(items,
-			&menuItem{icon: icEdit, label: "Edit cell", hint: "F2", action: func() { t.value.open = true }},
-			&menuItem{icon: icClear, label: "Set NULL", hint: shortcutLabel("Shift N"), action: func() { t.setText(r, c, "", true) }},
+			&menuItem{icon: icEdit, label: "Edit cell", hint: "F2", action: func() { t.value.show() }},
 		)
+		items = append(items, t.valueItems(rowsOf(sel), sel.c0, sel.c1)...)
+		items = append(items, &menuItem{icon: icPaste, label: "Paste", hint: shortcutLabel("V"), action: func() { t.grid.requestPaste(false) }})
 	}
+	items = append(items, &menuItem{icon: icDescribe, label: "Show row", hint: "Space", action: func() { t.value.showRow() }})
 	if t.readOnlyReason() == "" {
 		items = append(items,
 			&menuItem{icon: icRowAdd, label: "Add row", action: t.addRow},
+			&menuItem{icon: icPaste, label: "Paste as new rows", hint: shortcutLabel("Shift V"), action: func() { t.grid.requestPaste(true) }},
+			&menuItem{icon: icCopyText, label: "Duplicate selected rows", hint: shortcutLabel("D"), action: func() { t.duplicateRows(rowsOf(sel)) }},
 			&menuItem{icon: icRowDel, label: "Delete selected rows", hint: "Del", danger: true, action: func() {
 				var rows []int
 				for r := sel.r0; r <= sel.r1; r++ {
@@ -1465,8 +1487,11 @@ func (t *TableTab) gridMenu(at image.Point) {
 			}},
 		)
 	}
+	if links := t.linkItems(sel.r1, sel.c1); len(links) > 0 {
+		items = append(append(items, &menuItem{sep: true}), links...)
+	}
 	col, v := t.data.rs.cols[sel.c1], t.data.Value(sel.r1, sel.c1)
-	if isDeferred(v) {
+	if isDeferred(v) || isSpecial(v) {
 		a.overlay = &ContextMenu{app: a, at: at, items: items, sel: -1}
 		return
 	}

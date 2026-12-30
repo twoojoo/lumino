@@ -121,6 +121,16 @@ func (t *TableTab) loadCell(r, c int) {
 	}()
 }
 
+// cellLoading reports whether a displayed cell is being read, and why the
+// last try failed.
+func (t *TableTab) cellLoading(r, c int) (bool, error) {
+	i, isBase := t.data.base(r)
+	if l := t.cell; isBase && l != nil && l.rs == t.data.rs && l.row == i && l.col == c {
+		return l.running, l.err
+	}
+	return false, nil
+}
+
 // layoutDeferred is the value panel of a cell left on the server.
 func (t *TableTab) layoutDeferred(gtx C, r, c int, d db.Deferred) D {
 	i, _ := t.data.base(r)
@@ -163,6 +173,12 @@ func (t *TableTab) layoutDeferred(gtx C, r, c int, d db.Deferred) D {
 // cells from (r0, c0), then calls then. Nothing is called on failure: a
 // placeholder must never be copied for a value.
 func (t *TableTab) fillCells(rows [][]any, r0, c0 int, then func()) {
+	t.fillValues("Not copied", rows, r0, c0, then)
+}
+
+// fillValues is fillCells for another use than a copy: failed starts the
+// message of a failure.
+func (t *TableTab) fillValues(failed string, rows [][]any, r0, c0 int, then func()) {
 	type todo struct {
 		row  db.Row
 		c    int
@@ -185,7 +201,11 @@ func (t *TableTab) fillCells(rows [][]any, r0, c0 int, then func()) {
 		return
 	}
 	if size > maxClipboardExport {
-		a.flash("The selection holds "+db.HumanBytes(size)+": too large for the clipboard, export to a file", true)
+		if failed == "Not copied" {
+			a.flash("The selection holds "+db.HumanBytes(size)+": too large for the clipboard, export to a file", true)
+			return
+		}
+		a.flash(failed+": the large values take "+db.HumanBytes(size)+", more than "+db.HumanBytes(maxClipboardExport), true)
 		return
 	}
 	a.flash(fmt.Sprintf("Loading %d large value(s), %s…", len(list), db.HumanBytes(size)), false)
@@ -204,7 +224,7 @@ func (t *TableTab) fillCells(rows [][]any, r0, c0 int, then func()) {
 		}
 		a.post(func() {
 			if err != nil {
-				a.flash("Not copied: "+err.Error(), true)
+				a.flash(failed+": "+err.Error(), true)
 				return
 			}
 			for i, x := range list {

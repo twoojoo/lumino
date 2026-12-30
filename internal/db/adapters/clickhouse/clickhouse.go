@@ -81,6 +81,9 @@ func newDialect() *dialect {
 func (d *dialect) BuildChange(ref db.ObjectRef, chg db.Change, literal bool) (string, []any) {
 	var args []any
 	val := func(cv db.ColValue) string {
+		if r, ok := cv.Value.(db.Raw); ok {
+			return string(r)
+		}
 		if _, isTime := cv.Value.(time.Time); literal || cv.Value == nil || isTime {
 			return d.Literal(cv.Value, cv.Kind)
 		}

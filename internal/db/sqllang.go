@@ -70,6 +70,9 @@ func (l *SQLLanguage) Terminate(stmt string) string {
 
 func (l *SQLLanguage) Classify(stmt string) StmtKind { return Classify(stmt, l.D.Lex()) }
 
+// Unfiltered implements UnfilteredWriter.
+func (l *SQLLanguage) Unfiltered(stmt string) bool { return Unfiltered(stmt, l.D.Lex()) }
+
 func (l *SQLLanguage) CompletionContext(stmt string, caret int) CompletionContext {
 	return AnalyzeSQL(stmt, caret, l.D.Lex(), l.D.Keywords())
 }
@@ -268,7 +271,7 @@ func (l *SQLLanguage) InsertText(ref ObjectRef, cols []Column, row Row) string {
 	for i, v := range row {
 		vals[i] = ColValue{Column: cols[i].Name, Kind: cols[i].Kind, Value: v}
 	}
-	q, _ := StandardChange(l.D, ref, Change{Op: OpInsert, Values: vals}, true)
+	q, _ := StandardChange(l.D, ref, resolveSpecials(Change{Op: OpInsert, Values: vals}), true)
 	if strings.TrimSpace(q) == "" {
 		return ""
 	}

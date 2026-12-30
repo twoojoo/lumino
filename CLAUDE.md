@@ -15,7 +15,7 @@ driver-neutral database API with one adapter per database.
 - `make test` (unit), `make db-up` then `make test-int` (conformance suite of every adapter in
   `internal/db/conformance` + headless UI tests with screenshots in `.dev/shots/`), `make run`.
 - Conformance: `internal/db/dbtest` runs the same checks on every database (metadata, DDL round trip,
-  streaming, cancel, transactions, read-only sessions, row editing, type round trips). Fixtures per
+  streaming, cancel, transactions, read-only sessions, row editing, special values, type round trips). Fixtures per
   dialect in `internal/db/dbtest/fixtures/*.sql`. A new adapter must pass it. Document databases run
   `dbtest.RunDocuments` instead (fixture `fixtures/mongo.js`, targets mongo 55017 replica set, mongo-secure 55019
   keyFile replica set with TLS required + SCRAM/X.509 users, ferretdb 55018; sharded cluster shard-cfg/shard-a/shard-b
@@ -37,6 +37,9 @@ driver-neutral database API with one adapter per database.
   Large values: `SQLLanguage.BrowseDeferred` (`deferred.go`) leaves the ones above `DeferAbove` on the server when the dialect
   has a `Size` expression and the table a primary key; they are `db.Deferred` placeholders (never written anywhere: exports
   and copies load them with `LoadCell`, UI in `internal/ui/deferred.go`). `sqlbase` ends a page of rows early at `maxFetchBytes`.
+  Values computed by the server (`special.go`: DEFAULT, NOW()) are `db.Special`, made only by `db.SpecialValue` (which refuses with a
+  reason what a database or column can't take) and resolved in `BuildChange`, so review and execution match. `db.IsUnfiltered`
+  tells UPDATE/DELETE without WHERE (or with an empty Mongo filter) from the other destructive statements.
   `internal/db/sqlx`: line-based lexer + script splitter (dollar quotes, DELIMITER, GO, `/`, SET TERM).
   `internal/db/sqlbase`: database/sql implementation shared by adapters (hooks for cancel, kinds…).
   `internal/db/adapters/*`: postgres, cockroach, mysql (mysql/mariadb/tidb), sqlite (modernc), mssql,
@@ -65,7 +68,10 @@ driver-neutral database API with one adapter per database.
   All pure Go.
 - `internal/ui`: Gio app. `editor.go`/`editbuf.go`/`completion.go`/`findbar.go` (SQL editor),
   `grid.go` (data grid), `console.go`, `tableview.go`, `sidebar.go`, `connform.go`, `conns.go`
-  (connection state + metadata cache), `aipanel.go`. Document databases (`db.DocumentLanguage`, results with
+  (connection state + metadata cache), `aipanel.go`. Editing rows: every change of a cell goes through `setCell`/`setSpecial` in
+  `rowedit.go` (paste, duplicate, multi-row edits; reports what it skipped), stays pending and is saved by `TableTab.review`;
+  `paste.go` (clipboard parsing, typed values of the last copy), `rowview.go` (Row tab of the value drawer), `fklinks.go`
+  (follow foreign keys in a filtered tab). Document databases (`db.DocumentLanguage`, results with
   `db.DocumentResult`): query bar with projection/sort/limit (`tableview.go`, single-line `CodeEditor`s),
   tree/JSON views (`docview.go`), document editing by path (`tabledocs.go`, `doceditor.go`). Management features
   through `db.DocumentTools` (adapter `tools.go`) and `DocumentLanguage.AdminStatement` (`admin.go`, reviewed and run
@@ -93,7 +99,8 @@ driver-neutral database API with one adapter per database.
   `scripts/site-shots.sh`, which also makes the README animation and the social preview in `docs/img`); no JavaScript except the inline script of the
   download page (system detection, copy button), self-hosted fonts, dark/light by `prefers-color-scheme`. Keep claims verifiable in the code.
 - Mutations go through policies: read-only connections block writes, protected (production) ones
-  confirm (typed for destructive statements) and start consoles in manual transaction mode.
+  confirm (typed for destructive statements) and start consoles in manual transaction mode. On the other connections
+  consoles confirm only UPDATE/DELETE without WHERE outside manual transactions (`prefs.WarnUnfiltered`, on by default).
 
 ## Packaging
 - Install scripts: `internal/site/static/install.sh` and `install.ps1`, shown by the website's `download/` page

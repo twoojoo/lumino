@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -253,6 +254,37 @@ func (*language) Classify(stmt string) db.StmtKind {
 		return db.StmtWrite // unknown: conservative
 	}
 	return classify(st)
+}
+
+// Unfiltered implements db.UnfilteredWriter: deleteMany({}), updateMany({}…)
+// and the delete command with an empty filter.
+func (*language) Unfiltered(stmt string) bool {
+	st, err := parseStatement(strings.TrimSpace(stmt))
+	if err != nil || len(st.calls) == 0 || classify(st) != db.StmtDestructive {
+		return false
+	}
+	c := st.calls[0]
+	switch c.name {
+	case "deleteMany", "remove", "updateMany":
+		return true
+	case "runCommand", "adminCommand":
+		d, ok := c.args[0].(bson.D)
+		return ok && len(d) > 0 && d[0].Key == "delete"
+	}
+	return false
+}
+
+// SpecialValue implements db.SpecialLanguage: documents have no defaults,
+// and the current time is the client's (shown in the review).
+func (*language) SpecialValue(k db.SpecialKind, c db.TableColumn, _ bool) (any, error) {
+	if k == db.SpecialDefault {
+		return nil, errors.New("MongoDB fields have no defaults")
+	}
+	switch c.Kind {
+	case db.KindDate, db.KindTimestamp, db.KindTimestampTZ:
+		return time.Now().UTC().Truncate(time.Millisecond), nil
+	}
+	return nil, errors.New("NOW() needs a date field")
 }
 
 // CompletionContext: "db.|" expects a collection; "db.coll.x|" and words
