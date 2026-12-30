@@ -25,6 +25,7 @@ type TitleBar struct {
 	minBtn, maxBtn, closeBtn widget.Clickable
 	searchBtn, aiBtn         widget.Clickable
 	themeBtn, prefsBtn       widget.Clickable
+	githubBtn                widget.Clickable
 }
 
 func newTitleBar(a *App) *TitleBar { return &TitleBar{app: a} }
@@ -155,13 +156,17 @@ func (t *TitleBar) Layout(gtx C) D {
 	st := op.Offset(image.Pt(brandX, 0)).Push(gtx.Ops)
 	bg := gtx
 	bg.Constraints = layout.Exact(image.Pt(sideW-brandX, h))
+	markW := 0
 	layout.W.Layout(bg, func(gtx C) D {
 		if dim { // like the text of an unfocused window
 			defer paint.PushOpacity(gtx.Ops, .55).Pop()
 		}
-		return drawWordmark(gtx, 16)
+		d := drawWordmark(gtx, 16)
+		markW = d.Size.X
+		return d
 	})
 	st.Pop()
+	t.layoutGithub(gtx, brandX+markW, sideW, h, dim)
 
 	// command/search box, centered on the window
 	{

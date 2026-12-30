@@ -37,6 +37,10 @@ Code derived from usql (https://github.com/xo/usql, MIT, Copyright (c)
 2016-2024 Kenneth Shaw): the statement splitting rules of internal/db/sqlx
 were inspired by usql's stmt package.
 
+The GitHub mark of the title bar (internal/ui/githubmark.go) comes from
+Octicons (https://github.com/primer/octicons, MIT, Copyright (c) GitHub Inc.).
+GitHub and its mark are trademarks of GitHub, Inc.
+
 MPL-2.0 components
 ------------------
 The source code of the MPL-2.0 libraries listed below is available,

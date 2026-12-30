@@ -60,6 +60,7 @@ type App struct {
 	rootTag                int
 	pointer                image.Point
 	pendingCopyMsg         string
+	gridClip               *gridClip // last cells copied from a grid
 	pendingCopy            *string
 	pendingPaste           *CodeEditor
 	tabs                   []Tab

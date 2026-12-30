@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -9,9 +10,11 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
+	"gioui.org/io/transfer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -87,6 +90,9 @@ type DataGrid struct {
 	tag       int
 	focused   bool
 	edgeHover bool
+	linkHover bool
+	pasteReq  int // 1 paste on the cells, 2 as new rows: asked to the system next frame
+	pasteRows bool
 
 	SortCol  int // -1 none
 	SortDesc bool
@@ -108,7 +114,13 @@ type DataGrid struct {
 	OnSetNull     func(r, c int)
 	OnDeleteRows  func(rows []int)
 	OnContextMenu func(at image.Point)
-	OnNearEnd     func()
+	OnPaste       func(text string, asRows bool)
+	OnDuplicate   func(rows []int)
+	OnRowPanel    func() // Space
+	// Link tells the cells drawn with an arrow, which opens OnLink (F4)
+	Link      func(r, c int) bool
+	OnLink    func(r, c int)
+	OnNearEnd func()
 	// Fill replaces the db.Deferred values of rows (cells copied from r0,
 	// c0) and calls then, unless it fails
 	Fill       func(rows [][]any, r0, c0 int, then func())
@@ -337,13 +349,17 @@ func (g *DataGrid) copySelection(gtx C, withHeader bool) {
 	}
 	cols := g.cols()
 	rows := g.cells(s)
+	remember := func(text string) string {
+		g.app.gridClip = &gridClip{text: text, cols: slices.Clone(cols[s.c0 : s.c1+1]), rows: rows, header: withHeader}
+		return text
+	}
 	if slices.ContainsFunc(rows, func(row []any) bool { return slices.ContainsFunc(row, isDeferred) }) && g.Fill != nil {
 		g.Fill(rows, s.r0, s.c0, func() {
-			g.app.copyLaterMsg(tsvText(cols[s.c0:s.c1+1], rows, withHeader), copiedMsg(s))
+			g.app.copyLaterMsg(remember(tsvText(cols[s.c0:s.c1+1], rows, withHeader)), copiedMsg(s))
 		})
 		return
 	}
-	copyText(gtx, tsvText(cols[s.c0:s.c1+1], rows, withHeader))
+	copyText(gtx, remember(tsvText(cols[s.c0:s.c1+1], rows, withHeader)))
 	g.app.flash(copiedMsg(s), false)
 }
 
@@ -471,6 +487,12 @@ func (g *DataGrid) cancelEdit(gtx C) {
 
 func (g *DataGrid) onKey(gtx C, k key.Event) {
 	g.validate()
+	if k.Name == "V" {
+		if g.OnPaste != nil {
+			g.requestPaste(k.Modifiers.Contain(key.ModShift))
+		}
+		return
+	}
 	if g.rows() == 0 || len(g.colW) == 0 {
 		return
 	}
@@ -564,11 +586,32 @@ func (g *DataGrid) onKey(gtx C, k key.Event) {
 			g.sel = cellRange{0, 0, g.rows() - 1, len(g.colW) - 1}
 			g.hasSel = true
 		}
+	case "D":
+		if g.OnDuplicate != nil {
+			g.OnDuplicate(rowsOf(g.sel.norm()))
+		}
+	case key.NameSpace:
+		if g.OnRowPanel != nil {
+			g.OnRowPanel()
+		}
+	case key.NameF4:
+		if g.OnLink != nil {
+			g.OnLink(r, c)
+		}
 	case "N":
 		if g.OnSetNull != nil {
 			g.OnSetNull(r, c)
 		}
 	}
+}
+
+// requestPaste reads the clipboard: OnPaste gets it.
+func (g *DataGrid) requestPaste(asRows bool) {
+	g.pasteReq = 1
+	if asRows {
+		g.pasteReq = 2
+	}
+	g.app.invalidate()
 }
 
 // Layout draws the grid filling the constraints.
@@ -618,6 +661,11 @@ func (g *DataGrid) Layout(gtx C) D {
 			key.Filter{Focus: &g.tag, Name: "C", Required: key.ModShortcut, Optional: key.ModShift},
 			key.Filter{Focus: &g.tag, Name: "A", Required: key.ModShortcut},
 			key.Filter{Focus: &g.tag, Name: "N", Required: key.ModShortcut | key.ModShift},
+			key.Filter{Focus: &g.tag, Name: "V", Required: key.ModShortcut, Optional: key.ModShift},
+			key.Filter{Focus: &g.tag, Name: "D", Required: key.ModShortcut},
+			key.Filter{Focus: &g.tag, Name: key.NameSpace},
+			key.Filter{Focus: &g.tag, Name: key.NameF4},
+			transfer.TargetFilter{Target: &g.tag, Type: "application/text"},
 		)
 		if !ok {
 			break
@@ -631,7 +679,18 @@ func (g *DataGrid) Layout(gtx C) D {
 			}
 		case pointer.Event:
 			g.onPointer(gtx, e)
+		case transfer.DataEvent:
+			if b, err := io.ReadAll(e.Open()); err == nil && g.OnPaste != nil {
+				g.OnPaste(string(b), g.pasteRows)
+			}
 		}
+	}
+	if g.pasteReq != 0 {
+		g.pasteRows, g.pasteReq = g.pasteReq == 2, 0
+		gtx.Execute(clipboard.ReadCmd{Tag: &g.tag})
+	}
+	if g.linkHover {
+		pointer.CursorPointer.Add(gtx.Ops)
 	}
 	if g.resizeCol >= 0 || g.edgeHover {
 		pointer.CursorColResize.Add(gtx.Ops)
@@ -674,7 +733,14 @@ func (g *DataGrid) Layout(gtx C) D {
 				fillRect(gtx, pal.CellSel, cell)
 			}
 			if !(g.editing && g.editR == r && g.editC == c) {
-				g.drawCell(gtx, th, cell, g.model.Value(r, c), cols[c].Kind, state == rowDeleted)
+				in := cell
+				if g.Link != nil && g.Link(r, c) {
+					in.Max.X -= gtx.Dp(linkW - 5)
+					st := op.Offset(image.Pt(cell.Max.X-gtx.Dp(linkW-2), y+(g.rowH-gtx.Dp(13))/2)).Push(gtx.Ops)
+					mdi(gtx, icFollow, pal.TextDim, 13)
+					st.Pop()
+				}
+				g.drawCell(gtx, th, in, g.model.Value(r, c), cols[c].Kind, state == rowDeleted)
 			}
 			fillRect(gtx, withAlpha(pal.Border, 0x90), image.Rect(x+w-gtx.Dp(1), y, x+w, y+g.rowH))
 			x += w
@@ -757,24 +823,53 @@ func (g *DataGrid) Layout(gtx C) D {
 
 var fontItalic = font.Font{Typeface: "Go", Style: font.Italic}
 
+// linkW is the width (dp) of the arrow at the end of a cell with a link.
+const linkW = 20
+
+// cellStyle is the color and font of a value.
+func cellStyle(v any, k db.Kind) (colorNRGBA, font.Font) {
+	switch v.(type) {
+	case nil:
+		return pal.Null, fontItalic
+	case db.Deferred:
+		return pal.TextDim, fontItalic
+	case db.Special:
+		return pal.Keyword, fontItalic
+	}
+	switch {
+	case k.Numeric():
+		return pal.Number, fontSans
+	case k == db.KindBool:
+		return pal.Constant, fontSans
+	case k == db.KindBytes:
+		return pal.TextDim, fontSans
+	}
+	return pal.Text, fontSans
+}
+
+// onLinkArrow reports the cell whose link arrow is at p.
+func (g *DataGrid) onLinkArrow(gtx C, p f32.Point) (r, c int, ok bool) {
+	if g.Link == nil || int(p.Y) < g.headerH || int(p.X) < g.rowNumW {
+		return 0, 0, false
+	}
+	r, c = g.cellAt(p)
+	if r < 0 || c < 0 || r >= g.rows() || c >= len(g.colW) {
+		return 0, 0, false
+	}
+	x := g.rowNumW - g.scrollX
+	for _, w := range g.colW[:c+1] {
+		x += w
+	}
+	return r, c, int(p.X) >= x-gtx.Dp(linkW) && int(p.X) < x && g.Link(r, c)
+}
+
 func (g *DataGrid) drawCell(gtx C, th *material.Theme, r image.Rectangle, v any, k db.Kind, deleted bool) {
 	pad := gtx.Dp(8)
 	txt := db.CellText(v, k)
-	c := pal.Text
-	f := fontSans
+	c, f := cellStyle(v, k)
 	align := text.Start
-	switch {
-	case v == nil:
-		c, f = pal.Null, fontItalic
-	case isDeferred(v):
-		c, f = pal.TextDim, fontItalic
-	case k.Numeric():
+	if k.Numeric() && f == fontSans {
 		align = text.End
-		c = pal.Number
-	case k == db.KindBool:
-		c = pal.Constant
-	case k == db.KindBytes:
-		c = pal.TextDim
 	}
 	if deleted {
 		c = pal.TextDim
@@ -854,6 +949,7 @@ func (g *DataGrid) onPointer(gtx C, e pointer.Event) {
 	switch e.Kind {
 	case pointer.Move:
 		g.edgeHover = int(e.Position.Y) < g.headerH && g.colEdge(e.Position.X, gtx.Dp(5)) >= 0
+		_, _, g.linkHover = g.onLinkArrow(gtx, e.Position)
 	case pointer.Scroll:
 		dy, dx := e.Scroll.Y, e.Scroll.X
 		if e.Modifiers.Contain(key.ModShift) && dx == 0 {
@@ -921,6 +1017,11 @@ func (g *DataGrid) onPointer(gtx C, e pointer.Event) {
 				g.sel = cellRange{r, 0, r, len(g.colW) - 1}
 			}
 			g.hasSel, g.dragging, g.dragMode = true, true, 2
+			return
+		}
+		if r, c, ok := g.onLinkArrow(gtx, e.Position); ok && g.OnLink != nil && !e.Modifiers.Contain(key.ModShift) {
+			g.SelectCell(r, c)
+			g.OnLink(r, c)
 			return
 		}
 		double := gtx.Now.Sub(g.lastClick) < 400*time.Millisecond && g.lastCell == [2]int{r, c}

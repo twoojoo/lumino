@@ -233,10 +233,17 @@ func (a *App) openObject(connID string, ref db.ObjectRef, view string) {
 		a.openOwnView(connID, ref)
 		return
 	}
-	if i := a.findTab(func(t Tab) bool {
-		tt, ok := t.(*TableTab)
-		return ok && tt.connID == connID && tt.ref == ref
-	}); i >= 0 {
+	shows := func(all bool) int { // all: without a filter
+		return a.findTab(func(t Tab) bool {
+			tt, ok := t.(*TableTab)
+			return ok && tt.connID == connID && tt.ref == ref && (!all || strings.TrimSpace(tt.where.Text()) == "")
+		})
+	}
+	i := shows(true)
+	if i < 0 {
+		i = shows(false)
+	}
+	if i >= 0 {
 		a.tabIdx = i
 		if view != "" {
 			a.tabs[i].(*TableTab).show(view)
@@ -248,6 +255,20 @@ func (a *App) openObject(connID string, ref db.ObjectRef, view string) {
 		t.show(view)
 	}
 	a.addTab(t)
+}
+
+// openFiltered opens the rows of a table matching filter in a new tab, or in
+// the one already showing them.
+func (a *App) openFiltered(connID string, ref db.ObjectRef, filter string) {
+	if i := a.findTab(func(t Tab) bool {
+		tt, ok := t.(*TableTab)
+		return ok && tt.connID == connID && tt.ref == ref && tt.where.Text() == filter
+	}); i >= 0 {
+		a.tabIdx = i
+		a.tabs[i].(*TableTab).show("data")
+		return
+	}
+	a.addTab(newTableTab(a, prefs.TabState{Kind: "table", ConnID: connID, Ref: ref, Filter: filter}))
 }
 
 // restoreTabs reopens the saved workspace (connections connect lazily).

@@ -494,3 +494,22 @@ func TestDocumentEditing(t *testing.T) {
 		t.Fatal("browse classification")
 	}
 }
+
+func TestUnfiltered(t *testing.T) {
+	l := &language{}
+	for q, want := range map[string]bool{
+		"db.a.deleteMany({})":                                            true,
+		"db.a.updateMany({}, {$set: {b: 1}})":                            true,
+		"db.a.remove({})":                                                true,
+		"db.runCommand({delete: 'a', deletes: [{q: {}, limit: 0}]})":     true,
+		"db.a.deleteMany({b: 1})":                                        false,
+		"db.a.drop()":                                                    false,
+		"db.dropDatabase()":                                              false,
+		"db.a.find({})":                                                  false,
+		"db.runCommand({delete: 'a', deletes: [{q: {b: 1}, limit: 0}]})": false,
+	} {
+		if got := db.IsUnfiltered(l, q); got != want {
+			t.Errorf("%s: %v", q, got)
+		}
+	}
+}

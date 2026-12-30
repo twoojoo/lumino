@@ -23,7 +23,7 @@ type PrefsPanel struct {
 	scaleBtns             [8]widget.Clickable
 	fetch, maxRows, notif widget.Editor
 	updAutoBtn, updNowBtn widget.Clickable
-	orderPKBtn            widget.Clickable
+	orderPKBtn, warnBtn   widget.Clickable
 	saveBtn, closeBtn     widget.Clickable
 	err                   string
 }
@@ -112,6 +112,10 @@ func (p *PrefsPanel) Layout(gtx C) D {
 		a.prefs.SetOrderByPrimaryKey(!a.prefs.OrderByPrimaryKey())
 		a.savePrefs()
 	}
+	if p.warnBtn.Clicked(gtx) {
+		a.prefs.SetWarnUnfiltered(!a.prefs.WarnUnfiltered())
+		a.savePrefs()
+	}
 	if p.updNowBtn.Clicked(gtx) {
 		p.done = true
 		a.checkUpdates(true)
@@ -185,6 +189,10 @@ func (p *PrefsPanel) Layout(gtx C) D {
 				})
 			}),
 			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Security") }),
+			layout.Rigid(func(gtx C) D {
+				return toggle(gtx, th, &p.warnBtn, "Confirm UPDATE and DELETE without WHERE (always on for protected connections)", a.prefs.WarnUnfiltered())
+			}),
+			layout.Rigid(layout.Spacer{Height: 6}.Layout),
 			layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 12, pal.Text, keyring) }),
 			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Updates") }),
 			layout.Rigid(func(gtx C) D {

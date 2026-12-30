@@ -111,8 +111,10 @@ func newConsoleTab(a *App, st prefs.TabState) *ConsoleTab {
 		}
 	}
 	t.grid.OnContextMenu = t.gridMenu
-	t.grid.OnActivate = func(r, c int) { t.value.open = true }
+	t.grid.OnActivate = func(r, c int) { t.value.show() }
 	t.value = newValuePanel(a)
+	t.value.row = newRowPanel(a) // read-only
+	t.grid.OnRowPanel = func() { t.value.toggleRow() }
 	t.msgList.Axis = layout.Vertical
 	if c, ok := a.prefs.Conn(st.ConnID); ok && prefsProtected(c) && st.Kind == "console" && st.Text == "" {
 		t.manual = true // an empty restored console: as a new one (newConsoleIn)
@@ -516,6 +518,12 @@ func (t *ConsoleTab) run(all bool) {
 		a.overlay = c
 		return
 	}
+	if n := t.unfiltered(stmts); n != "" {
+		c := newConfirm(a, "No WHERE condition", unfilteredMsg(n, t.cs().name(), t.permanentWhy(db.StmtWrite)), true, func(bool) { exec() })
+		c.okLabel = "Run anyway"
+		a.overlay = c
+		return
+	}
 	if a.connProtected(t.connID) {
 		for _, s := range stmts {
 			if why := db.CostlyRead(lang, s.Text); why != "" {
@@ -529,21 +537,44 @@ func (t *ConsoleTab) run(all bool) {
 	exec()
 }
 
+// unfiltered returns the statements to confirm because they update or
+// delete every row and can't be rolled back ("" = none). Protected
+// connections have their own, stricter confirmation.
+func (t *ConsoleTab) unfiltered(stmts []sqlx.Statement) string {
+	if !t.a.prefs.WarnUnfiltered() || t.a.connProtected(t.connID) || t.txActive || t.permanentWhy(db.StmtWrite) == "" {
+		return ""
+	}
+	var all []sqlx.Statement
+	for _, s := range stmts {
+		if db.IsUnfiltered(t.ed.lang, s.Text) {
+			all = append(all, s)
+		}
+	}
+	return preview(all)
+}
+
+func unfilteredMsg(stmts, conn, why string) string {
+	return "This changes every row, on " + conn + ". " + why + "\n\n" + strings.TrimSpace(stmts) + "\n\nPreferences can turn this warning off."
+}
+
 // runtimeGuard checks the operations of scripts while they run: writes
-// are refused on read-only connections and confirmed on protected ones
-// (in auto-commit mode); an allowed kind stays allowed for the rest of
-// the run. It is called on the session goroutine.
+// are refused on read-only connections and confirmed on protected ones (in
+// auto-commit mode); on the others only the ones without a condition are
+// confirmed. An allowed kind stays allowed for the rest of the run. It is called on the session goroutine.
 func (t *ConsoleTab) runtimeGuard(manual bool) db.Guard {
 	a := t.a
 	protected, ro, name := a.connProtected(t.connID), a.connReadOnly(t.connID), t.cs().name()
 	approved := db.StmtKind(-1)
+	lang, warnAll := t.ed.lang, a.prefs.WarnUnfiltered() && !t.txActive
 	return func(ctx context.Context, kind db.StmtKind, desc string) error {
 		switch {
 		case !kind.Modifies():
 			return nil
 		case ro:
 			return fmt.Errorf("blocked: %s is read-only (%s operation: %s)", name, kind, desc)
-		case !protected || manual || kind <= approved:
+		case manual || kind <= approved:
+			return nil
+		case !protected && !(warnAll && db.IsUnfiltered(lang, desc)):
 			return nil
 		}
 		answer := make(chan bool, 1)
@@ -554,9 +585,14 @@ func (t *ConsoleTab) runtimeGuard(manual bool) db.Guard {
 			}
 			msg := fmt.Sprintf("The script runs a %s operation on the protected connection %s:\n\n%s\n\nAuto-commit is on: changes are permanent. "+
 				"Allowing it also allows the next %s operations of this run.", kind, name, desc, kind)
-			c := newConfirm(a, "Script on production", msg, true, func(bool) { answer <- true })
+			title := "Script on production"
+			if !protected {
+				title = "No WHERE condition"
+				msg = "In the script: " + unfilteredMsg(desc, name, "Changes are permanent.") + "\nAllowing it also allows the next ones of this run."
+			}
+			c := newConfirm(a, title, msg, true, func(bool) { answer <- true })
 			c.onCancel = func() { answer <- false }
-			if kind == db.StmtDestructive {
+			if protected && kind == db.StmtDestructive {
 				c.typeName, c.prodCtx = name, name
 			}
 			c.okLabel = "Allow"
@@ -1406,7 +1442,8 @@ func (t *ConsoleTab) gridMenu(at image.Point) {
 	a := t.a
 	items := copyMenuItems(a, t.grid, rs.cols, func(r, c int) any { return rs.Value(r, c) }, t.lang, db.ObjectRef{Name: "result"})
 	items = append(items, &menuItem{sep: true},
-		&menuItem{icon: icDescribe, label: "Show value", action: func() { t.value.open = true }},
+		&menuItem{icon: icDescribe, label: "Show value", action: func() { t.value.show() }},
+		&menuItem{icon: icDescribe, label: "Show row", hint: "Space", action: func() { t.value.showRow() }},
 		&menuItem{icon: icExport, label: "Export…", action: func() {
 			ed := newExportDialog(a, t.connID, rs, nil)
 			ed.schema = t.schema

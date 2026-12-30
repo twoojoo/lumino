@@ -44,6 +44,9 @@ with built-in pure-Go drivers, all covered by automated conformance tests.
 - **Table view**: server-side `WHERE` and `ORDER BY`, inline editing with insert/update/delete, review
   of the generated SQL, transactional save, structure (columns, indexes, keys, constraints, triggers)
   and DDL.
+- **Working on rows**: follow foreign keys (`F4`), a panel with the fields of the selected rows
+  (`Space`), paste cells or new rows from a spreadsheet, duplicate rows (`Ctrl+D`), set `DEFAULT` or
+  `NOW()`. Consoles ask before an `UPDATE` or `DELETE` without `WHERE`.
 - **MongoDB**: mongosh console with JavaScript, table/tree/JSON views, document editing that keeps BSON
   types, aggregation pipeline builder with live preview, explain, index advisor and change streams.
 - **Redis, Valkey, Dragonfly**: key browser with incremental scan (tree by prefix, type, TTL, memory),
