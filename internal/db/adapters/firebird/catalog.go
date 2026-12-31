@@ -157,6 +157,9 @@ func charset(d *dialect, r sqlbase.Rec) (cs, coll string) {
 func paramSQL(d *dialect, p sqlbase.Rec) string {
 	typ, _ := typeSQL(p)
 	cs, coll := charset(d, p)
+	if dom := domainOf(d, p); dom != "" {
+		typ, cs, coll = dom, "", ""
+	}
 	s := d.Quote(p["name"]) + " " + typ + cs
 	if p.Int("notnull") == 1 {
 		s += " NOT NULL"
@@ -166,6 +169,77 @@ func paramSQL(d *dialect, p sqlbase.Rec) string {
 		s += " " + def // with its DEFAULT or =
 	}
 	return s
+}
+
+// ownSQL adds the domain of the column or parameter aliased by %s, and what it
+// sets by itself over it.
+func ownSQL(alias string) string {
+	return strings.ReplaceAll(`CASE WHEN f.RDB$FIELD_NAME STARTING WITH 'RDB$' OR COALESCE(f.RDB$SYSTEM_FLAG, 0) <> 0 THEN '' ELSE TRIM(f.RDB$FIELD_NAME) END AS domain,
+       COALESCE(%s.RDB$NULL_FLAG, 0) AS ownnull, %s.RDB$DEFAULT_SOURCE AS owndef,
+       CASE WHEN %s.RDB$COLLATION_ID IS DISTINCT FROM COALESCE(f.RDB$COLLATION_ID, 0) AND %s.RDB$COLLATION_ID IS NOT NULL THEN 1 ELSE 0 END AS owncoll`, "%s", alias)
+}
+
+// domainOf is the type of a parameter declared with a domain ("" = none).
+func domainOf(d *dialect, p sqlbase.Rec) string {
+	if p["domain"] == "" {
+		return ""
+	}
+	if p["mech"] == "1" {
+		return "TYPE OF " + d.Quote(p["domain"])
+	}
+	return d.Quote(p["domain"])
+}
+
+// domainsDDL creates the domains used by an object where they don't exist:
+// Firebird has no IF NOT EXISTS for them.
+func (c *catalog) domainsDDL(ctx context.Context, recs []sqlbase.Rec) (string, error) {
+	var stmts []string
+	var comments strings.Builder
+	seen := map[string]bool{"": true}
+	for _, u := range recs {
+		n := u["domain"]
+		if seen[n] {
+			continue
+		}
+		seen[n] = true
+		rs, err := c.recs(ctx, `SELECT `+fieldSQL+`, `+textSQL("f")+`, f.RDB$DEFAULT_SOURCE AS def, f.RDB$VALIDATION_SOURCE AS chk,
+       COALESCE(f.RDB$NULL_FLAG, 0) AS notnull, f.RDB$DESCRIPTION AS cmt,
+       (SELECT LIST(fd.RDB$LOWER_BOUND || ':' || fd.RDB$UPPER_BOUND, ', ') FROM (SELECT x.RDB$LOWER_BOUND, x.RDB$UPPER_BOUND FROM RDB$FIELD_DIMENSIONS x
+          WHERE x.RDB$FIELD_NAME = f.RDB$FIELD_NAME ORDER BY x.RDB$DIMENSION) fd) AS dims
+FROM RDB$FIELDS f WHERE f.RDB$FIELD_NAME = ?`, n)
+		if err != nil {
+			return "", mapError(err)
+		}
+		if len(rs) == 0 {
+			continue
+		}
+		r := rs[0]
+		typ, _ := typeSQL(r)
+		if r["dims"] != "" {
+			typ += " [" + r["dims"] + "]"
+		}
+		cs, coll := charset(c.d, r)
+		s := "CREATE DOMAIN " + c.d.Quote(n) + " AS " + typ + cs
+		if def := stripKeyword(r["def"], "DEFAULT"); def != "" {
+			s += " DEFAULT " + def
+		}
+		if r.Int("notnull") == 1 {
+			s += " NOT NULL"
+		}
+		if chk := strings.TrimSpace(r["chk"]); chk != "" {
+			s += " " + chk
+		}
+		s += coll
+		stmts = append(stmts, fmt.Sprintf("EXECUTE BLOCK AS BEGIN\n  IF (NOT EXISTS (SELECT 1 FROM RDB$FIELDS WHERE RDB$FIELD_NAME = %s)) THEN\n    EXECUTE STATEMENT %s;\nEND",
+			c.d.QuoteString(n), c.d.QuoteString(s)))
+		if r["cmt"] != "" {
+			fmt.Fprintf(&comments, "COMMENT ON DOMAIN %s IS %s;\n", c.d.Quote(n), c.d.QuoteString(r["cmt"]))
+		}
+	}
+	if len(stmts) == 0 {
+		return "", nil
+	}
+	return psql(stmts...) + comments.String() + "\n", nil
 }
 
 // typeSQL renders an RDB$FIELDS type.
@@ -436,8 +510,8 @@ func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 		if err != nil {
 			return "", mapError(err)
 		}
-		ps, err := c.params(ctx, `SELECT TRIM(p.RDB$PARAMETER_NAME) AS name, p.RDB$PARAMETER_TYPE AS io, `+fieldSQL+`, `+textSQL("p")+`,
-       COALESCE(p.RDB$DEFAULT_SOURCE, f.RDB$DEFAULT_SOURCE) AS def, COALESCE(p.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0) AS notnull
+		ps, err := c.params(ctx, `SELECT TRIM(p.RDB$PARAMETER_NAME) AS name, p.RDB$PARAMETER_TYPE AS io, `+fieldSQL+`, `+textSQL("p")+`, `+ownSQL("p")+`,
+       p.RDB$DEFAULT_SOURCE AS def, COALESCE(p.RDB$NULL_FLAG, 0) AS notnull, p.RDB$PARAMETER_MECHANISM AS mech
 FROM RDB$PROCEDURE_PARAMETERS p JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = p.RDB$FIELD_SOURCE
 WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PARAMETER_TYPE, p.RDB$PARAMETER_NUMBER`, ref.Name)
 		if err != nil {
@@ -458,7 +532,11 @@ WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PAR
 		if len(out) > 0 {
 			head += "\nRETURNS (" + strings.Join(out, ", ") + ")"
 		}
-		return psql(head + "\nAS\n" + strings.TrimSpace(src)), nil
+		doms, err := c.domainsDDL(ctx, ps)
+		if err != nil {
+			return "", err
+		}
+		return doms + psql(head+"\nAS\n"+strings.TrimSpace(src)), nil
 	case db.ObjFunction:
 		src, err := c.one(ctx, "SELECT RDB$FUNCTION_SOURCE FROM RDB$FUNCTIONS WHERE RDB$FUNCTION_NAME = ? AND RDB$PACKAGE_NAME IS NULL", ref.Name)
 		if err != nil {
@@ -467,8 +545,8 @@ WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PAR
 		if strings.TrimSpace(src) == "" {
 			return "", fmt.Errorf("%s is an external function: no source", ref)
 		}
-		ps, err := c.params(ctx, `SELECT TRIM(a.RDB$ARGUMENT_NAME) AS name, a.RDB$ARGUMENT_POSITION AS pos, `+fieldSQL+`, `+textSQL("a")+`,
-       COALESCE(a.RDB$DEFAULT_SOURCE, f.RDB$DEFAULT_SOURCE) AS def, COALESCE(a.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0) AS notnull,
+		ps, err := c.params(ctx, `SELECT TRIM(a.RDB$ARGUMENT_NAME) AS name, a.RDB$ARGUMENT_POSITION AS pos, `+fieldSQL+`, `+textSQL("a")+`, `+ownSQL("a")+`,
+       a.RDB$DEFAULT_SOURCE AS def, COALESCE(a.RDB$NULL_FLAG, 0) AS notnull, a.RDB$ARGUMENT_MECHANISM AS mech,
        (SELECT fn.RDB$DETERMINISTIC_FLAG FROM RDB$FUNCTIONS fn WHERE fn.RDB$FUNCTION_NAME = a.RDB$FUNCTION_NAME AND fn.RDB$PACKAGE_NAME IS NULL) AS det
 FROM RDB$FUNCTION_ARGUMENTS a JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = a.RDB$FIELD_SOURCE
 WHERE a.RDB$FUNCTION_NAME = ? AND a.RDB$PACKAGE_NAME IS NULL ORDER BY a.RDB$ARGUMENT_POSITION`, ref.Name)
@@ -485,11 +563,18 @@ WHERE a.RDB$FUNCTION_NAME = ? AND a.RDB$PACKAGE_NAME IS NULL ORDER BY a.RDB$ARGU
 			typ, _ := typeSQL(p)
 			cs, coll := charset(c.d, p)
 			ret = typ + cs + coll
+			if dom := domainOf(c.d, p); dom != "" {
+				ret = dom
+			}
 			if p.Int("det") == 1 {
 				ret += " DETERMINISTIC"
 			}
 		}
-		return psql(fmt.Sprintf("CREATE OR ALTER FUNCTION %s (%s)\nRETURNS %s\nAS\n%s", q(ref.Name), strings.Join(args, ", "), ret, strings.TrimSpace(src))), nil
+		doms, err := c.domainsDDL(ctx, ps)
+		if err != nil {
+			return "", err
+		}
+		return doms + psql(fmt.Sprintf("CREATE OR ALTER FUNCTION %s (%s)\nRETURNS %s\nAS\n%s", q(ref.Name), strings.Join(args, ", "), ret, strings.TrimSpace(src))), nil
 	}
 	t, err := c.Table(ctx, ref)
 	if err != nil {
@@ -505,7 +590,7 @@ WHERE rf.RDB$RELATION_NAME = ? AND rf.RDB$IDENTITY_TYPE IS NOT NULL`, ref.Name);
 		}
 	}
 	// character set, collation and array bounds of the columns
-	exts, err := c.recs(ctx, `SELECT TRIM(rf.RDB$FIELD_NAME) AS name, `+fieldSQL+`, `+textSQL("rf")+`,
+	exts, err := c.recs(ctx, `SELECT TRIM(rf.RDB$FIELD_NAME) AS name, `+fieldSQL+`, `+textSQL("rf")+`, `+ownSQL("rf")+`,
        (SELECT LIST(fd.RDB$LOWER_BOUND || ':' || fd.RDB$UPPER_BOUND, ', ') FROM (SELECT x.RDB$LOWER_BOUND, x.RDB$UPPER_BOUND FROM RDB$FIELD_DIMENSIONS x
           WHERE x.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE ORDER BY x.RDB$DIMENSION) fd) AS dims
 FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE WHERE rf.RDB$RELATION_NAME = ?`, ref.Name)
@@ -517,8 +602,23 @@ FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD
 		ext[r["name"]] = r
 	}
 	var defs []string
+	doms, err := c.domainsDDL(ctx, exts)
+	if err != nil {
+		return "", err
+	}
 	for _, col := range t.Columns {
 		cs, coll := charset(c.d, ext[col.Name])
+		if e := ext[col.Name]; e["domain"] != "" && col.Generated == "" {
+			// the domain has the rest
+			col.Type, col.Nullable = q(e["domain"]), e.Int("ownnull") == 0
+			col.Default = stripKeyword(e["owndef"], "DEFAULT")
+			col.HasDefault, cs, e["dims"] = col.Default != "", "", ""
+			if e.Int("owncoll") == 0 {
+				coll = ""
+			} else if e["coll"] != "" {
+				coll = " COLLATE " + q(e["coll"])
+			}
+		}
 		if dims := ext[col.Name]["dims"]; dims != "" {
 			cs = " [" + dims + "]" + cs
 		}
@@ -583,6 +683,7 @@ FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD
 		defs = append(defs, s)
 	}
 	var b strings.Builder
+	b.WriteString(doms)
 	create, commit := "CREATE TABLE", ""
 	switch rt, _ := c.one(ctx, "SELECT RDB$RELATION_TYPE FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ?", ref.Name); rt {
 	case "4":
