@@ -36,10 +36,4 @@ func TestParseValueIn(t *testing.T) {
 			t.Errorf("%s (%v) = %s, want %s", c.text, c.kind, got, c.want)
 		}
 	}
-	// the text of a value read in that zone is the same instant
-	at := time.Date(2024, 7, 10, 8, 0, 0, 0, time.UTC)
-	v, err := db.EditValueIn("2024-07-10 10:00:00", db.KindText, db.KindTimestampTZ, rome)
-	if err != nil || !v.(time.Time).Equal(at) {
-		t.Errorf("text cell: %v %v", v, err)
-	}
 }

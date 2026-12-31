@@ -94,7 +94,7 @@ func newDialect() *dialect {
 		case db.KindTime:
 			return "TIME '" + t.Format("15:04:05.0000") + "'"
 		case db.KindTimestampTZ:
-			return "TIMESTAMP '" + t.Format("2006-01-02 15:04:05.0000 -07:00") + "'"
+			return "TIMESTAMP '" + db.MinuteOffset(t).Format("2006-01-02 15:04:05.0000 -07:00") + "'"
 		}
 		return "TIMESTAMP '" + t.Format("2006-01-02 15:04:05.0000") + "'"
 	}
@@ -148,6 +148,7 @@ func convert(col *db.Column, v any) any {
 		}
 	case time.Time:
 		if col != nil && col.DBType == "TIME WITH TIMEZONE" {
+			x = db.MinuteOffset(x)
 			return db.FormatTime(x, db.KindTime) + x.Format(" -07:00")
 		}
 	case firebirdsql.ArrayValue:

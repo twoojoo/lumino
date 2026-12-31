@@ -29,6 +29,7 @@ func (o ChangeOp) String() string {
 // ColValue is a column value of a change.
 type ColValue struct {
 	Column string
+	Type   string // declared type, "" = not known
 	Kind   Kind
 	Value  any // nil = NULL
 }
@@ -133,10 +134,23 @@ func KeyWhere(d Dialect, key []ColValue, val func(ColValue) string) string {
 		if cv.Value == nil {
 			conds[i] = d.Quote(cv.Column) + " IS NULL"
 		} else {
-			conds[i] = d.Quote(cv.Column) + " = " + val(cv)
+			conds[i] = equals(d, cv, val(cv))
 		}
 	}
 	return strings.Join(conds, " AND ")
+}
+
+// equals compares the column of cv with val, the expression of its value.
+func equals(d Dialect, cv ColValue, val string) string {
+	col := d.Quote(cv.Column)
+	if e, ok := d.(interface {
+		Equals(col, val string, cv ColValue) string
+	}); ok {
+		if s := e.Equals(col, val, cv); s != "" {
+			return s
+		}
+	}
+	return col + " = " + val
 }
 
 // ApplyResult reports one applied change.

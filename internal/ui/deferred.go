@@ -62,11 +62,13 @@ func rowKey(info *db.TableInfo, cols []db.Column, row db.Row) ([]db.ColValue, er
 		if i < 0 {
 			return nil, fmt.Errorf("primary key column %s is not in the result", k)
 		}
-		kind := cols[i].Kind
-		if tc, ok := info.Column(k); ok && tc.Kind != db.KindOther {
-			kind = tc.Kind
+		kind, typ := cols[i].Kind, ""
+		if tc, ok := info.Column(k); ok {
+			if typ = tc.Type; tc.Kind != db.KindOther {
+				kind = tc.Kind
+			}
 		}
-		out = append(out, db.ColValue{Column: k, Kind: kind, Value: row[i]})
+		out = append(out, db.ColValue{Column: k, Type: typ, Kind: kind, Value: row[i]})
 	}
 	return out, nil
 }

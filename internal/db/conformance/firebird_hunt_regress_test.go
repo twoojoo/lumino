@@ -6,6 +6,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
 	"github.com/twoojoo/lumino/internal/db/dbtest"
@@ -111,5 +112,24 @@ func TestFirebirdRegressTimeZone(t *testing.T) {
 	_, rows, err = dbtest.Query(ctx, s, "SELECT DISTINCT CAST(T AS VARCHAR(50)) FROM LUMINO_HZ")
 	if err != nil || len(rows) != 1 {
 		t.Errorf("zone changed: %v %v", rows, err)
+	}
+}
+
+// Old dates have offsets with seconds in regional zones: their literals and
+// the rows copied keep the instant.
+func TestFirebirdRegressOldOffset(t *testing.T) {
+	conn, s := fbRegressConn(t)
+	ctx := context.Background()
+	cols, rows, err := dbtest.Query(ctx, s, "SELECT TIMESTAMP '1850-01-01 10:00:00 Europe/Rome' T FROM RDB$DATABASE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, off := rows[0][0].(time.Time).Zone(); off%60 == 0 {
+		t.Skipf("offset %d has no seconds", off)
+	}
+	lit := db.DialectOf(conn).Literal(rows[0][0], cols[0].Kind)
+	_, rows, err = dbtest.Query(ctx, s, "SELECT COUNT(*) FROM RDB$DATABASE WHERE "+lit+" = TIMESTAMP '1850-01-01 10:00:00 Europe/Rome'")
+	if err != nil || db.FormatValue(rows[0][0], db.KindInt) != "1" {
+		t.Errorf("%s is another instant (%v)", lit, err)
 	}
 }

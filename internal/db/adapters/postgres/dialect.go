@@ -79,6 +79,7 @@ func NewDialect() *Dialect {
 		LexOpts: LexOptions, Reserved: reserved, KeywordSet: keywords, FuncList: functions, TypeList: types,
 		BytesLit: func(b []byte) string { return `'\x` + hex.EncodeToString(b) + `'::bytea` },
 	}}
+	d.SpecialTime = specialTime
 	d.Size = func(c db.TableColumn) string {
 		switch c.Kind {
 		case db.KindBytes:

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -328,19 +329,56 @@ func convert(col *db.Column, v any) any {
 			return float32(x) // widened by database/sql: 0.1 was 0.10000000149011612
 		}
 	case time.Time:
-		if _, off := x.Zone(); off%60 != 0 {
-			// local mean time (before ~1900): offsets are written in minutes
-			x = x.In(time.FixedZone("", off-off%60))
-		}
-		if x.Year() <= 0 {
-			// astronomical years, unknown to the server: 0 is 1 BC
-			s := db.FormatTime(x, col.Kind)
-			i := strings.IndexByte(s[1:], '-') + 1
-			return fmt.Sprintf("%04d%s BC", 1-x.Year(), s[i:])
+		if x = db.MinuteOffset(x); x.Year() <= 0 {
+			return bcText(x, col.Kind)
 		}
 		return x
 	}
 	return v
+}
+
+// bcText writes a time before Christ. Years are astronomical in Go, unknown
+// to the server: 0 is 1 BC.
+func bcText(t time.Time, k db.Kind) string {
+	t = db.MinuteOffset(t)
+	s := db.FormatTime(t, k)
+	i := strings.IndexByte(s[1:], '-') + 1
+	return fmt.Sprintf("%04d%s BC", 1-t.Year(), s[i:])
+}
+
+var (
+	bcRx     = regexp.MustCompile(`(?i)^(\d{4,6})(-\d\d-\d\d(?:[ T].+)?) +BC$`)
+	offsetRx = regexp.MustCompile(`:\d\d(?:\.\d+)? *(?:Z|[+-]\d\d(?::?\d\d)?)$`)
+)
+
+// specialTime reads infinity and the dates before Christ.
+func specialTime(s string, k db.Kind) (string, bool) {
+	switch strings.ToLower(s) {
+	case "infinity", "+infinity":
+		return "infinity", true
+	case "-infinity":
+		return "-infinity", true
+	}
+	m := bcRx.FindStringSubmatch(s)
+	if m == nil {
+		return "", false
+	}
+	y, _ := strconv.Atoi(m[1])
+	if y == 0 {
+		return "", false
+	}
+	y = 1 - y
+	// checked in a year of the same calendar
+	v, err := db.ParseValue(fmt.Sprintf("%04d%s", 2000+(y%400+400)%400, m[2]), k)
+	t, ok := v.(time.Time)
+	if err != nil || !ok {
+		return "", false
+	}
+	loc := t.Location()
+	if k == db.KindTimestampTZ && !offsetRx.MatchString(m[2]) {
+		loc = time.Local // see TypedZone
+	}
+	return bcText(time.Date(y, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc), k), true
 }
 
 // notices buffers the server notices of each session connection.

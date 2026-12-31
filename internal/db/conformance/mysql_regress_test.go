@@ -25,6 +25,8 @@ func mysqlRegress(t *testing.T, name string) {
 	t.Run("IPv6", func(t *testing.T) { mysqlIPv6(t, tg) })
 	t.Run("Bit", func(t *testing.T) { mysqlBit(t, conn) })
 	t.Run("ZeroDates", func(t *testing.T) { mysqlZeroDates(t, conn) })
+	t.Run("TypedZeroDates", func(t *testing.T) { mysqlTypedZeroDates(t, conn) })
+	t.Run("Floats", func(t *testing.T) { mysqlFloats(t, conn) })
 	t.Run("RowStatements", func(t *testing.T) { mysqlRowStatements(t, conn, name) })
 }
 
@@ -226,4 +228,64 @@ func mysqlRowStatements(t *testing.T, conn db.Conn, name string) {
 		}
 	}
 	mysqlExec(t, s, "HANDLER h CLOSE")
+}
+
+// Zero and partial dates can be typed where sql_mode allows them.
+func mysqlTypedZeroDates(t *testing.T, conn db.Conn) {
+	s := mysqlSession(t, conn)
+	mysqlExec(t, s, "SET SESSION sql_mode = ''")
+	mysqlExec(t, s, "DROP TABLE IF EXISTS lumino_test.rg_tzero")
+	mysqlExec(t, s, "CREATE TABLE lumino_test.rg_tzero (id INT PRIMARY KEY, d DATE, dt DATETIME)")
+	t.Cleanup(func() { mysqlExec(t, s, "DROP TABLE IF EXISTS lumino_test.rg_tzero") })
+	mysqlExec(t, s, "INSERT INTO lumino_test.rg_tzero VALUES (1, '2024-01-02', '2024-01-02 03:04:05')")
+	ref := db.ObjectRef{Schema: "lumino_test", Name: "rg_tzero", Type: db.ObjTable}
+	for _, w := range [][2]string{{"0000-00-00", "0000-00-00 00:00:00"}, {"2020-05-00", "2020-05-00 10:11:12"}} {
+		d, err := db.ParseTyped(conn.Language(), w[0], db.KindDate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dt, err := db.ParseTyped(conn.Language(), w[1], db.KindTimestamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Apply(context.Background(), s, conn, ref, []db.Change{{Op: db.OpUpdate, Key: []db.ColValue{{Column: "id", Kind: db.KindInt, Value: int64(1)}},
+			Values: []db.ColValue{{Column: "d", Kind: db.KindDate, Value: d}, {Column: "dt", Kind: db.KindTimestamp, Value: dt}}}}); err != nil {
+			t.Fatalf("%v: %v", w, err)
+		}
+		if got := db.FormatValue(mysqlScalar(t, s, "SELECT CONCAT(d, '|', dt) FROM lumino_test.rg_tzero"), db.KindText); got != w[0]+"|"+w[1] {
+			t.Errorf("stored %s, want %v", got, w)
+		}
+	}
+}
+
+// Rows are found by their FLOAT values, in filters and as keys.
+func mysqlFloats(t *testing.T, conn db.Conn) {
+	ctx := context.Background()
+	s := mysqlSession(t, conn)
+	mysqlExec(t, s, "DROP TABLE IF EXISTS lumino_test.rg_float")
+	mysqlExec(t, s, "CREATE TABLE lumino_test.rg_float (f FLOAT PRIMARY KEY, d DOUBLE, n INT)")
+	t.Cleanup(func() { mysqlExec(t, s, "DROP TABLE IF EXISTS lumino_test.rg_float") })
+	mysqlExec(t, s, "INSERT INTO lumino_test.rg_float VALUES (0.1, 0.1, 0), (1.234567, 1.234567, 0), (1e20, 1e300, 0), (16777217, 16777217, 0), (-1.5e-7, 1.5e-7, 0), (0, 0, 0)")
+	cols, rows, err := dbtest.Query(ctx, s, "SELECT f, d FROM lumino_test.rg_float")
+	if err != nil || len(rows) != 6 {
+		t.Fatal(rows, err)
+	}
+	ref := db.ObjectRef{Schema: "lumino_test", Name: "rg_float", Type: db.ObjTable}
+	for _, r := range rows {
+		for i, c := range cols {
+			f := conn.Language().EqualsFilter(c.Name, r[i], c.Kind)
+			if n := db.FormatValue(mysqlScalar(t, s, "SELECT COUNT(*) FROM lumino_test.rg_float WHERE "+f), db.KindInt); n != "1" {
+				t.Errorf("%s: %s rows", f, n)
+			}
+		}
+		key := []db.ColValue{{Column: "f", Type: "float", Kind: db.KindFloat, Value: r[0]}}
+		if _, err := db.Apply(ctx, s, conn, ref, []db.Change{{Op: db.OpUpdate, Key: key, Values: []db.ColValue{{Column: "n", Kind: db.KindInt, Value: int64(1)}}}}); err != nil {
+			t.Errorf("key %v: %v", r[0], err)
+		}
+	}
+	// the index of a DOUBLE key is still used
+	q, _ := db.BuildChange(db.DialectOf(conn), ref, db.Change{Op: db.OpDelete, Key: []db.ColValue{{Column: "d", Type: "double", Kind: db.KindFloat, Value: 0.1}}}, true)
+	if strings.Contains(q, "CONCAT") {
+		t.Error(q)
+	}
 }

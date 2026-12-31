@@ -147,7 +147,7 @@ func (l *SQLLanguage) EqualsFilter(field string, v any, k Kind) string {
 	if v == nil {
 		return l.D.Quote(field) + " IS NULL"
 	}
-	return l.D.Quote(field) + " = " + l.D.Literal(v, k)
+	return equals(l.D, ColValue{Column: field, Kind: k, Value: v}, l.D.Literal(v, k))
 }
 
 // AndFilter appends cond. The filter gets parentheses only when it has an
