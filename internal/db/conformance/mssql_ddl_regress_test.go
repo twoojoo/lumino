@@ -85,3 +85,49 @@ func TestMSSQLDDLRegressIndexKinds(t *testing.T) {
 		t.Errorf("secondary XML index before the primary:\n%s", ddl)
 	}
 }
+
+// Temporal tables, IGNORE_DUP_KEY and disabled indexes.
+func TestMSSQLDDLRegressTemporal(t *testing.T) {
+	conn, s := msrOpen(t, "")
+	off := "IF OBJECT_ID('lumino_regress.tmp') IS NOT NULL AND OBJECTPROPERTY(OBJECT_ID('lumino_regress.tmp'), 'TableTemporalType') = 2 ALTER TABLE lumino_regress.tmp SET (SYSTEM_VERSIONING = OFF)"
+	_, _, _ = dbtest.Query(context.Background(), s, off)
+	msrSchema(t, s, "tmp", "tmp_h", "dup")
+	t.Cleanup(func() { _, _, _ = dbtest.Query(context.Background(), s, off) })
+	pgrExec(t, s, `CREATE TABLE lumino_regress.tmp (id int NOT NULL CONSTRAINT pk_tmp PRIMARY KEY CLUSTERED, v int NULL,
+		since datetime2(3) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL CONSTRAINT df_since DEFAULT SYSUTCDATETIME(),
+		[until] datetime2(3) GENERATED ALWAYS AS ROW END NOT NULL, PERIOD FOR SYSTEM_TIME (since, [until]))
+		WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = lumino_regress.tmp_h, HISTORY_RETENTION_PERIOD = 6 MONTHS))`)
+	ref := db.ObjectRef{Schema: "lumino_regress", Name: "tmp", Type: db.ObjTable}
+	before, err := conn.Catalog().DDL(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{"since datetime2(3) GENERATED ALWAYS AS ROW START HIDDEN NOT NULL CONSTRAINT df_since DEFAULT", "GENERATED ALWAYS AS ROW END NOT NULL", "PERIOD FOR SYSTEM_TIME (since, ",
+		"WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = lumino_regress.tmp_h, HISTORY_RETENTION_PERIOD = 6 MONTH));"} {
+		if !strings.Contains(before, w) {
+			t.Errorf("DDL lacks %q:\n%s", w, before)
+		}
+	}
+	// the history table is a table as any other
+	if h, err := conn.Catalog().DDL(context.Background(), db.ObjectRef{Schema: "lumino_regress", Name: "tmp_h", Type: db.ObjTable}); err != nil || strings.Contains(h, "GENERATED") || strings.Contains(h, "VERSIONING") {
+		t.Errorf("history table: %v\n%s", err, h)
+	}
+	pgrExec(t, s, off)
+	pgrExec(t, s, "DROP TABLE lumino_regress.tmp")
+	pgrExec(t, s, "DROP TABLE lumino_regress.tmp_h")
+	if err := dbtest.Load(context.Background(), conn, before); err != nil {
+		t.Fatalf("recreate: %v\n%s", err, before)
+	}
+	if after, err := conn.Catalog().DDL(context.Background(), ref); err != nil || after != before {
+		t.Errorf("DDL changed after round trip (%v):\n%s\n---\n%s", err, before, after)
+	}
+
+	pgrExec(t, s, `CREATE TABLE lumino_regress.dup (id int NOT NULL CONSTRAINT pk_dup PRIMARY KEY CLUSTERED WITH (IGNORE_DUP_KEY = ON),
+		a int NULL, b int NULL CONSTRAINT uq_dup UNIQUE NONCLUSTERED WITH (IGNORE_DUP_KEY = ON))`)
+	pgrExec(t, s, "CREATE UNIQUE NONCLUSTERED INDEX ix_dup ON lumino_regress.dup (a) INCLUDE (b) WHERE a > 0")
+	pgrExec(t, s, "CREATE UNIQUE NONCLUSTERED INDEX ix_dup2 ON lumino_regress.dup (a, b) WITH (IGNORE_DUP_KEY = ON)")
+	pgrExec(t, s, "ALTER INDEX ix_dup ON lumino_regress.dup DISABLE")
+	pgrExec(t, s, "ALTER INDEX uq_dup ON lumino_regress.dup DISABLE")
+	mdrRoundTrip(t, conn, s, "dup", []string{"PRIMARY KEY CLUSTERED (id) WITH (IGNORE_DUP_KEY = ON)", "UNIQUE NONCLUSTERED (b) WITH (IGNORE_DUP_KEY = ON)",
+		"ix_dup2 ON lumino_regress.dup (a, b) WITH (IGNORE_DUP_KEY = ON);", "ALTER INDEX ix_dup ON lumino_regress.dup DISABLE;", "ALTER INDEX uq_dup ON lumino_regress.dup DISABLE;"}, nil)
+}
