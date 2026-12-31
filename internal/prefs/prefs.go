@@ -299,6 +299,15 @@ func (p *Prefs) NotifySeconds() int {
 	return p.NotifyAfter
 }
 
+// SavedQuery returns the query saved with q's name and connection.
+func (p *Prefs) SavedQuery(q SavedQuery) (SavedQuery, bool) {
+	i := slices.IndexFunc(p.SavedQueries, func(x SavedQuery) bool { return x.Name == q.Name && x.ConnID == q.ConnID })
+	if i < 0 {
+		return SavedQuery{}, false
+	}
+	return p.SavedQueries[i], true
+}
+
 // SaveQuery adds or replaces a saved query (same name and connection).
 func (p *Prefs) SaveQuery(q SavedQuery) {
 	p.RemoveQuery(q)

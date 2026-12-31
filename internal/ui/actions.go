@@ -423,9 +423,24 @@ func (d *SaveQueryDialog) save() {
 	if d.anyConn {
 		q.ConnID = ""
 	}
+	if old, ok := d.app.prefs.SavedQuery(q); ok && old.SQL != q.SQL {
+		c := newConfirm(d.app, "Replace the saved query?", "A query named "+name+" is already saved, with a different text. Replacing it can't be undone.", true,
+			func(bool) { d.store(q) })
+		c.okLabel = "Replace"
+		c.onCancel = func() { // back to the name
+			d.focused = false
+			d.app.overlay = d
+		}
+		d.app.overlay = c
+		return
+	}
+	d.store(q)
+}
+
+func (d *SaveQueryDialog) store(q prefs.SavedQuery) {
 	d.app.prefs.SaveQuery(q)
 	d.app.savePrefs()
-	d.app.flash("Saved query "+name, false)
+	d.app.flash("Saved query "+q.Name, false)
 	d.done = true
 	d.onCancel = nil
 	if d.onSaved != nil {

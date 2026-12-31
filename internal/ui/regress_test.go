@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -228,5 +229,52 @@ func TestUITabCloseAndMenu(t *testing.T) {
 	h.settle(50 * time.Millisecond)
 	if len(a.tabs) != 0 {
 		t.Fatalf("Close all left %d tabs", len(a.tabs))
+	}
+}
+
+// TestUISaveQueryAsksToReplace: a query saved with the name of another one
+// replaces it only after a confirmation; cancelling goes back to the name.
+func TestUISaveQueryAsksToReplace(t *testing.T) {
+	path := sqliteFixture(t, 1)
+	h := newHarness(t, []db.Config{{ID: "lite", Name: "local sqlite", Driver: "sqlite", File: path}}, Options{})
+	a := h.a
+	sqls := func() (l []string) {
+		for _, q := range a.prefs.QueriesFor("lite") {
+			l = append(l, q.SQL)
+		}
+		return l
+	}
+	save := func(sql, name string, anyConn bool) *SaveQueryDialog {
+		t.Helper()
+		a.saveQueryDialog("lite", sql)
+		d := a.overlay.(*SaveQueryDialog)
+		h.frame()
+		d.name.SetText(name)
+		d.anyConn = anyConn
+		d.save()
+		h.settle(50 * time.Millisecond)
+		return d
+	}
+	save("SELECT 1", "report", false)
+	save("SELECT 1", "report", false) // the same query: nothing to lose
+	save("SELECT 2", "report", true)  // another list: both stay
+	if a.overlay != nil || !slices.Equal(sqls(), []string{"SELECT 1", "SELECT 2"}) {
+		t.Fatalf("overlay %T, queries %q", a.overlay, sqls())
+	}
+	d := save("SELECT 3", "report", false)
+	if _, ok := a.overlay.(*Confirm); !ok || slices.Contains(sqls(), "SELECT 3") {
+		t.Fatalf("replaced without asking (%T, %q)", a.overlay, sqls())
+	}
+	h.press(key.NameEscape)
+	h.settle(50 * time.Millisecond)
+	if a.overlay != overlay(d) || d.name.Text() != "report" || !slices.Contains(sqls(), "SELECT 1") {
+		t.Fatalf("not back to the name (%T, %q)", a.overlay, sqls())
+	}
+	d.save()
+	h.settle(50 * time.Millisecond)
+	a.overlay.(*Confirm).accept()
+	h.settle(50 * time.Millisecond)
+	if a.overlay != nil || !slices.Equal(sqls(), []string{"SELECT 2", "SELECT 3"}) {
+		t.Errorf("overlay %T, queries %q", a.overlay, sqls())
 	}
 }
