@@ -233,7 +233,10 @@ func nested(v any) any {
 	case bson.Decimal128:
 		return map[string]any{"$numberDecimal": x.String()}
 	case bson.DateTime:
-		return map[string]any{"$date": x.Time().UTC().Format("2006-01-02T15:04:05.000Z")}
+		if s, ok := isoDate(x); ok {
+			return map[string]any{"$date": s}
+		}
+		return map[string]any{"$date": map[string]any{"$numberLong": strconv.FormatInt(int64(x), 10)}}
 	case bson.Binary:
 		if x.Subtype == 4 && len(x.Data) == 16 {
 			return map[string]any{"$uuid": uuidString(x.Data)}
@@ -248,7 +251,7 @@ func nested(v any) any {
 	case bson.JavaScript:
 		return map[string]any{"$code": string(x)}
 	case bson.CodeWithScope:
-		return map[string]any{"$code": string(x.Code)}
+		return map[string]any{"$code": string(x.Code), "$scope": json.RawMessage(ejsonText(x.Scope))}
 	case bson.Symbol:
 		return map[string]any{"$symbol": string(x)}
 	case bson.MinKey:
@@ -261,6 +264,13 @@ func nested(v any) any {
 		return map[string]any{"$dbPointer": map[string]any{"$ref": x.DB, "$id": map[string]any{"$oid": x.Pointer.Hex()}}}
 	}
 	return fmt.Sprint(v)
+}
+
+// isoDate is the ISO form of a date; ok is false for the years it can't
+// write (parseDate reads 0 to 9999).
+func isoDate(d bson.DateTime) (string, bool) {
+	t := d.Time().UTC()
+	return t.Format("2006-01-02T15:04:05.000Z"), t.Year() >= 0 && t.Year() <= 9999
 }
 
 func uuidString(b []byte) string {
@@ -552,7 +562,7 @@ func key(k string) string {
 	if identRe.MatchString(k) {
 		return k
 	}
-	return strconv.Quote(k)
+	return jsQuote(k)
 }
 
 // shellLit renders a BSON value as a shell literal (parseValue reads it
@@ -568,7 +578,7 @@ func writeLit(b *strings.Builder, v any) {
 	case nil:
 		b.WriteString("null")
 	case string:
-		b.WriteString(strconv.Quote(x))
+		b.WriteString(jsQuote(x))
 	case bool:
 		b.WriteString(strconv.FormatBool(x))
 	case int32:
@@ -594,7 +604,11 @@ func writeLit(b *strings.Builder, v any) {
 	case bson.Decimal128:
 		b.WriteString(`NumberDecimal("` + x.String() + `")`)
 	case bson.DateTime:
-		b.WriteString(`ISODate("` + x.Time().UTC().Format("2006-01-02T15:04:05.000Z") + `")`)
+		if s, ok := isoDate(x); ok {
+			b.WriteString(`ISODate("` + s + `")`)
+		} else {
+			fmt.Fprintf(b, "new Date(%d)", int64(x))
+		}
 	case bson.Binary:
 		if x.Subtype == 4 && len(x.Data) == 16 {
 			b.WriteString(`UUID("` + uuidString(x.Data) + `")`)
@@ -604,11 +618,21 @@ func writeLit(b *strings.Builder, v any) {
 	case bson.Timestamp:
 		fmt.Fprintf(b, "Timestamp(%d, %d)", x.T, x.I)
 	case bson.Regex:
-		fmt.Fprintf(b, "RegExp(%s, %s)", strconv.Quote(x.Pattern), strconv.Quote(x.Options))
+		fmt.Fprintf(b, "RegExp(%s, %s)", jsQuote(x.Pattern), jsQuote(x.Options))
 	case bson.JavaScript:
-		b.WriteString("Code(" + strconv.Quote(string(x)) + ")")
+		b.WriteString("Code(" + jsQuote(string(x)) + ")")
+	case bson.CodeWithScope:
+		b.WriteString("Code(" + jsQuote(string(x.Code)) + ", ")
+		if d, ok := x.Scope.(bson.D); ok {
+			writeLit(b, d)
+		} else {
+			b.WriteString("{}")
+		}
+		b.WriteString(")")
 	case bson.Symbol:
-		b.WriteString(strconv.Quote(string(x)))
+		b.WriteString("BSONSymbol(" + jsQuote(string(x)) + ")")
+	case bson.DBPointer:
+		fmt.Fprintf(b, `DBPointer(%s, ObjectId("%s"))`, jsQuote(x.DB), x.Pointer.Hex())
 	case bson.MinKey:
 		b.WriteString("MinKey()")
 	case bson.MaxKey:
@@ -639,7 +663,7 @@ func writeLit(b *strings.Builder, v any) {
 		}
 		b.WriteString("]")
 	default:
-		b.WriteString(strconv.Quote(fmt.Sprint(v)))
+		b.WriteString(jsQuote(fmt.Sprint(v)))
 	}
 }
 
@@ -695,8 +719,12 @@ func toBSON(v any, k db.Kind, like any) (any, error) {
 			return fromEJSON(pv)
 		}
 	case db.KindOther:
-		// mixed fields: text is read as a shell literal when it is one
+		// mixed fields: text keeps the type of the stored value when it
+		// can, else it is read as a shell literal when it is one
 		if s, ok := v.(string); ok {
+			if b, ok := parseLike(s, like); ok {
+				return b, nil
+			}
 			if pv, err := parseValue(s); err == nil {
 				return fromEJSON(pv)
 			}
@@ -731,6 +759,15 @@ func toBSON(v any, k db.Kind, like any) (any, error) {
 		if _, ok := like.(bson.Decimal128); ok {
 			return bson.ParseDecimal128(strconv.FormatFloat(x, 'g', -1, 64))
 		}
+		if x == math.Trunc(x) && math.Abs(x) < 1<<53 {
+			// a column of doubles and integers
+			switch like.(type) {
+			case int32:
+				return intValue(int64(x)), nil
+			case int64:
+				return int64(x), nil
+			}
+		}
 		return x, nil
 	case bool:
 		return x, nil
@@ -746,6 +783,78 @@ func toBSON(v any, k db.Kind, like any) (any, error) {
 		return fromNormalized(x)
 	}
 	return nil, fmt.Errorf("unsupported value %T", v)
+}
+
+// parseLike reads text as a value of the type of like; ok is false when it
+// isn't one, or for the types a shell literal tells.
+func parseLike(s string, like any) (any, bool) {
+	s = strings.TrimSpace(s)
+	switch x := like.(type) {
+	case bson.ObjectID:
+		id, err := bson.ObjectIDFromHex(s)
+		return id, err == nil
+	case bson.Decimal128:
+		d, err := bson.ParseDecimal128(s)
+		return d, err == nil
+	case int64:
+		n, err := strconv.ParseInt(s, 10, 64)
+		return n, err == nil
+	case float64:
+		f, err := strconv.ParseFloat(s, 64)
+		return f, err == nil
+	case bson.DateTime:
+		t, err := parseDate(s)
+		return bson.NewDateTimeFromTime(t), err == nil
+	case bson.Binary:
+		if x.Subtype == 3 || x.Subtype == 4 {
+			raw, err := hex.DecodeString(strings.ReplaceAll(s, "-", ""))
+			return bson.Binary{Subtype: x.Subtype, Data: raw}, err == nil && len(raw) == 16
+		}
+	}
+	return nil, false
+}
+
+// candidates are the BSON values a grid value may come from when its
+// column doesn't tell the type: text of a mixed column is a string or the
+// text of an ObjectId, a decimal, a UUID or a document (numbers, booleans
+// and dates are not text there), and the subtype of a binary isn't shown.
+func candidates(v any, k db.Kind) []any {
+	switch x := v.(type) {
+	case []byte:
+		var out []any
+		for _, sub := range []byte{0, 1, 2, 3, 4, 5, 6, 8, 9, 128} {
+			out = append(out, bson.Binary{Subtype: sub, Data: x})
+		}
+		return out
+	case string:
+		switch k {
+		case db.KindUUID, db.KindOther:
+		default:
+			return nil
+		}
+		var out []any
+		if k == db.KindOther {
+			out = append(out, x)
+			if id, err := bson.ObjectIDFromHex(x); err == nil {
+				out = append(out, id)
+			}
+			if d, err := bson.ParseDecimal128(x); err == nil && d.String() == x {
+				out = append(out, d)
+			}
+			if strings.HasPrefix(x, "{") || strings.HasPrefix(x, "[") {
+				if d, err := toBSON(x, db.KindJSON, nil); err == nil {
+					out = append(out, d)
+				}
+			}
+		}
+		if len(x) == 36 {
+			if raw, err := hex.DecodeString(strings.ReplaceAll(x, "-", "")); err == nil && len(raw) == 16 && uuidString(raw) == strings.ToLower(x) {
+				out = append(out, bson.Binary{Subtype: 4, Data: raw}, bson.Binary{Subtype: 3, Data: raw})
+			}
+		}
+		return out
+	}
+	return nil
 }
 
 // fromNormalized converts a normalized nested value (maps and arrays with
@@ -840,6 +949,15 @@ func wrapper(d bson.D) (any, bool, error) {
 		// {"$regex": "…", "$options": "…"} is a query operator too: only
 		// the canonical $regularExpression form is decoded
 		return nil, false, nil
+	}
+	if len(d) == 2 && (k == "$code" || k == "$scope") {
+		code, isText := fieldOr(d, "$code").(string)
+		scope, isDoc := fieldOr(d, "$scope").(bson.D)
+		if !isText || !isDoc {
+			return nil, false, nil
+		}
+		s, err := fromEJSON(scope)
+		return bson.CodeWithScope{Code: bson.JavaScript(code), Scope: s}, true, err
 	}
 	if len(d) != 1 {
 		return nil, false, nil
@@ -953,6 +1071,15 @@ func wrapper(d bson.D) (any, bool, error) {
 	case "$symbol":
 		s, _ := str(v)
 		return bson.Symbol(s), true, nil
+	case "$dbPointer":
+		x, _ := v.(bson.D)
+		ns, isText := fieldOr(x, "$ref").(string)
+		id, _ := fromEJSON(fieldOr(x, "$id"))
+		oid, isID := id.(bson.ObjectID)
+		if !isText || !isID {
+			return bad()
+		}
+		return bson.DBPointer{DB: ns, Pointer: oid}, true, nil
 	case "$minKey":
 		return bson.MinKey{}, true, nil
 	case "$maxKey":

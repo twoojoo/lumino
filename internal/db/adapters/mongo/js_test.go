@@ -35,13 +35,13 @@ func TestJSValues(t *testing.T) {
 	j := testShell()
 	for src, want := range map[string]string{
 		`({b: 1, a: [1, 2.5, "x", null], n: NumberLong("9007199254740993"), d: NumberDecimal("1.10")})`: `{b: 1, a: [1, 2.5, "x", null], n: NumberLong("9007199254740993"), d: NumberDecimal("1.10")}`,
-		`ObjectId("507f1f77bcf86cd799439011")`:                                                          `ObjectId("507f1f77bcf86cd799439011")`,
-		`new ObjectId("507f1f77bcf86cd799439011")`:                                                      `ObjectId("507f1f77bcf86cd799439011")`,
-		`ISODate("2024-02-29T13:14:15.123Z")`:                                                           `ISODate("2024-02-29T13:14:15.123Z")`,
-		`new Date(Date.UTC(2024, 0, 2))`:                                                                `ISODate("2024-01-02T00:00:00.000Z")`,
-		`({u: undefined, k: 1})`:                                                                        `{k: 1}`,
-		`/ab+c/i`:                                                                                       `RegExp("ab+c", "i")`,
-		`UUID("8f3e1c2a-4b5d-4e6f-8a9b-0c1d2e3f4a5b")`:                                                  `UUID("8f3e1c2a-4b5d-4e6f-8a9b-0c1d2e3f4a5b")`,
+		`ObjectId("507f1f77bcf86cd799439011")`:         `ObjectId("507f1f77bcf86cd799439011")`,
+		`new ObjectId("507f1f77bcf86cd799439011")`:     `ObjectId("507f1f77bcf86cd799439011")`,
+		`ISODate("2024-02-29T13:14:15.123Z")`:          `ISODate("2024-02-29T13:14:15.123Z")`,
+		`new Date(Date.UTC(2024, 0, 2))`:               `ISODate("2024-01-02T00:00:00.000Z")`,
+		`({u: undefined, k: 1})`:                       `{u: null, k: 1}`,
+		`/ab+c/i`:                                      `RegExp("ab+c", "i")`,
+		`UUID("8f3e1c2a-4b5d-4e6f-8a9b-0c1d2e3f4a5b")`: `UUID("8f3e1c2a-4b5d-4e6f-8a9b-0c1d2e3f4a5b")`,
 		`Double(2)`:  `Double(2)`,
 		`3000000000`: `NumberLong("3000000000")`,
 	} {

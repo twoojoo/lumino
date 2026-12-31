@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -27,6 +28,48 @@ func keyFilter(key []db.ColValue) (bson.D, error) {
 			return nil, fmt.Errorf("%s: %w", cv.Column, err)
 		}
 		f = append(f, bson.E{Key: cv.Column, Value: v})
+	}
+	return f, nil
+}
+
+// resolveKey is keyFilter with the values whose BSON type the grid can't
+// tell (the text of a mixed column, binaries) looked up in the
+// collection: a "123" must not become the document 123.
+func resolveKey(ctx context.Context, coll *mongo.Collection, key []db.ColValue) (bson.D, error) {
+	f, err := keyFilter(key)
+	if err != nil {
+		return nil, err
+	}
+	for i, cv := range key {
+		in := candidates(cv.Value, cv.Kind)
+		if len(in) == 0 {
+			continue
+		}
+		cur, err := coll.Find(ctx, bson.D{{Key: cv.Column, Value: bson.D{{Key: "$in", Value: bson.A(in)}}}},
+			options.Find().SetProjection(bson.D{{Key: cv.Column, Value: 1}}).SetLimit(100))
+		if err != nil {
+			return nil, mapError(err)
+		}
+		var ds []bson.D
+		if err := cur.All(ctx, &ds); err != nil {
+			return nil, mapError(err)
+		}
+		found := map[string]any{}
+		for _, d := range ds {
+			// 123 matches the decimal of the text "123": compare as shown
+			if v, ok := lookup(d, cv.Column); ok && reflect.DeepEqual(cell(v), cv.Value) {
+				found[shellLit(v)] = v
+			}
+		}
+		if len(found) > 1 {
+			return nil, fmt.Errorf("several documents have the %s %v with different types: edit it as a document", cv.Column, cv.Value)
+		}
+		for _, v := range found {
+			f[i].Value = v
+		}
+		if len(found) == 0 {
+			f[i].Value = in[0] // no document: reported by the caller
+		}
 	}
 	return f, nil
 }
@@ -67,6 +110,8 @@ func (s *session) ApplyChanges(ctx context.Context, ref db.ObjectRef, changes []
 		switch {
 		case own:
 			_ = s.Rollback(ctx)
+		case inTx && errors.As(err, new(mongo.ServerError)):
+			err = fmt.Errorf("%w (the server ended your open transaction: roll it back)", err)
 		case inTx:
 			err = fmt.Errorf("%w (earlier documents of this batch are still in your open transaction)", err)
 		default:
@@ -93,7 +138,7 @@ func (s *session) ApplyChanges(ctx context.Context, ref db.ObjectRef, changes []
 			}
 			n = 1
 		case db.OpUpdate:
-			f, err := keyFilter(ch.Key)
+			f, err := resolveKey(octx, coll, ch.Key)
 			if err != nil {
 				return fail(err)
 			}
@@ -138,7 +183,7 @@ func (s *session) ApplyChanges(ctx context.Context, ref db.ObjectRef, changes []
 			}
 			n = r.ModifiedCount
 		case db.OpDelete:
-			f, err := keyFilter(ch.Key)
+			f, err := resolveKey(octx, coll, ch.Key)
 			if err != nil {
 				return fail(err)
 			}

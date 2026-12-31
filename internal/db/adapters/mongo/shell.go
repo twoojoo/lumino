@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -23,8 +24,9 @@ import (
 	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
-// lexState is carried between lines: inside a /* */ comment.
-type lexState struct{ comment bool }
+// lexState is carried between lines: inside a /* */ comment or a
+// template literal.
+type lexState struct{ comment, template bool }
 
 func identStart(r rune) bool { return r == '_' || r == '$' || unicode.IsLetter(r) }
 func identRune(r rune) bool  { return identStart(r) || unicode.IsDigit(r) }
@@ -39,6 +41,11 @@ func regexAllowed(line string, prev *sqlx.Token) bool {
 	case sqlx.TPunct, sqlx.TOperator:
 		c := line[prev.End-1]
 		return c != ')' && c != ']' && c != '}'
+	case sqlx.TWord:
+		switch line[prev.Start:prev.End] {
+		case "return", "typeof", "case", "in", "of", "do", "else":
+			return true
+		}
 	}
 	return false
 }
@@ -65,6 +72,17 @@ func lexLine(line string, st lexState) ([]sqlx.Token, lexState) {
 		add(sqlx.TComment, 0, j+2)
 		i, st.comment = j+2, false
 	}
+	if st.template {
+		i = templateEnd(line, 0)
+		if i > len(line) {
+			if len(line) > 0 {
+				add(sqlx.TString, 0, len(line))
+			}
+			return toks, st
+		}
+		add(sqlx.TString, 0, i)
+		st.template = false
+	}
 	for i < len(line) {
 		c := line[i]
 		start := i
@@ -85,7 +103,14 @@ func lexLine(line string, st lexState) ([]sqlx.Token, lexState) {
 			}
 			i += j + 4
 			add(sqlx.TComment, start, i)
-		case c == '"' || c == '\'' || c == '`':
+		case c == '`':
+			i = templateEnd(line, i+1)
+			if i > len(line) {
+				add(sqlx.TString, start, len(line))
+				return toks, lexState{template: true}
+			}
+			add(sqlx.TString, start, i)
+		case c == '"' || c == '\'':
 			i++
 			for i < len(line) && line[i] != c {
 				if line[i] == '\\' {
@@ -156,6 +181,40 @@ func lexLine(line string, st lexState) ([]sqlx.Token, lexState) {
 		}
 	}
 	return toks, st
+}
+
+// templateEnd returns the offset after the closing backquote of a template
+// literal whose text starts at i, more than len(line) when the line
+// doesn't close it.
+func templateEnd(line string, i int) int {
+	for ; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case '`':
+			return i + 1
+		}
+	}
+	return len(line) + 1
+}
+
+// bare returns a text without the comments and spaces around it: what is
+// appended to it must not end up in a comment.
+func bare(s string) string {
+	start, end := -1, 0
+	for _, t := range tokens(s) {
+		if t.Kind == sqlx.TSpace || t.Kind == sqlx.TComment {
+			continue
+		}
+		if start < 0 {
+			start = t.Start
+		}
+		end = t.End
+	}
+	if start < 0 {
+		return ""
+	}
+	return s[start:end]
 }
 
 // tokens lexes a whole text (offsets in the text).
@@ -567,6 +626,24 @@ func helperValue(name string, isNew bool, a []any) (any, error) {
 		}
 		return "", false
 	}
+	if len(a) > 0 {
+		// integers literally written are taken exactly (not as doubles)
+		n, ok := a[0].(int64)
+		if !ok {
+			var n32 int32
+			n32, ok = a[0].(int32)
+			n = int64(n32)
+		}
+		switch {
+		case !ok:
+		case name == "NumberLong" || name == "Long":
+			return n, nil
+		case name == "NumberDecimal" || name == "Decimal128":
+			return bson.ParseDecimal128(strconv.FormatInt(n, 10))
+		case (name == "ISODate" || name == "Date") && len(a) == 1:
+			return bson.DateTime(n), nil
+		}
+	}
 	num := func(i int) (float64, bool) {
 		if i < len(a) {
 			switch x := a[i].(type) {
@@ -619,6 +696,9 @@ func helperValue(name string, isNew bool, a []any) (any, error) {
 		return n, nil
 	case "NumberInt", "Int32":
 		if f, ok := num(0); ok {
+			if math.IsNaN(f) || f <= math.MinInt32-1 || f >= math.MaxInt32+1 {
+				return nil, fmt.Errorf("%s(%s): not a 32-bit integer", name, strconv.FormatFloat(f, 'f', -1, 64))
+			}
 			return int32(f), nil
 		}
 		s, _ := str(0)
@@ -704,7 +784,26 @@ func helperValue(name string, isNew bool, a []any) (any, error) {
 		return bson.Regex{Pattern: s, Options: f}, nil
 	case "Code":
 		s, _ := str(0)
+		if len(a) > 1 {
+			if scope, ok := a[1].(bson.D); ok {
+				return bson.CodeWithScope{Code: bson.JavaScript(s), Scope: scope}, nil
+			}
+		}
 		return bson.JavaScript(s), nil
+	case "BSONSymbol":
+		s, ok := str(0)
+		if !ok {
+			return nil, errors.New("BSONSymbol needs a string")
+		}
+		return bson.Symbol(s), nil
+	case "DBPointer":
+		s, ok := str(0)
+		if len(a) == 2 {
+			if id, isID := a[1].(bson.ObjectID); ok && isID {
+				return bson.DBPointer{DB: s, Pointer: id}, nil
+			}
+		}
+		return nil, errors.New("DBPointer needs a namespace and an ObjectId")
 	}
 	return nil, fmt.Errorf("unknown helper %s()", name)
 }
@@ -760,6 +859,9 @@ func unquote(s string) (string, error) {
 		return "", fmt.Errorf("unterminated string %s", s)
 	}
 	body := s[1 : len(s)-1]
+	if s[0] == '`' && templateExpr(body) {
+		return "", errors.New("template literals with ${…} are JavaScript")
+	}
 	if !strings.ContainsRune(body, '\\') {
 		return body, nil
 	}
@@ -782,15 +884,25 @@ func unquote(s string) (string, error) {
 			b.WriteByte('\b')
 		case 'f':
 			b.WriteByte('\f')
+		case 'v':
+			b.WriteByte('\v')
+		case '\n': // line continuation
 		case '0':
 			b.WriteByte(0)
 		case 'u':
-			if i+4 < len(body) {
-				if n, err := strconv.ParseUint(body[i+1:i+5], 16, 32); err == nil {
-					b.WriteRune(rune(n))
-					i += 4
-					continue
+			if r, n := unicodeEscape(body[i+1:]); n > 0 {
+				i += n
+				if utf16.IsSurrogate(r) && strings.HasPrefix(body[i+1:], `\u`) {
+					// a character beyond 16 bits is two escapes
+					if low, n := unicodeEscape(body[i+3:]); n > 0 {
+						if c := utf16.DecodeRune(r, low); c != utf8.RuneError {
+							r = c
+							i += 2 + n
+						}
+					}
 				}
+				b.WriteRune(r)
+				continue
 			}
 			b.WriteByte('u')
 		case 'x':
@@ -807,6 +919,73 @@ func unquote(s string) (string, error) {
 		}
 	}
 	return b.String(), nil
+}
+
+// templateExpr reports whether the text of a template literal has a ${…}.
+func templateExpr(s string) bool {
+	for i := 0; i+1 < len(s); i++ {
+		switch {
+		case s[i] == '\\':
+			i++
+		case s[i] == '$' && s[i+1] == '{':
+			return true
+		}
+	}
+	return false
+}
+
+// unicodeEscape decodes what follows \u: XXXX or {X…}. n is the number of
+// bytes read (0 = not an escape).
+func unicodeEscape(s string) (r rune, n int) {
+	digits := ""
+	if strings.HasPrefix(s, "{") {
+		end := strings.IndexByte(s, '}')
+		if end < 0 {
+			return 0, 0
+		}
+		digits, n = s[1:end], end+1
+	} else if len(s) >= 4 {
+		digits, n = s[:4], 4
+	}
+	v, err := strconv.ParseUint(digits, 16, 32)
+	if err != nil || v > unicode.MaxRune {
+		return 0, 0
+	}
+	return rune(v), n
+}
+
+// jsQuote writes a JavaScript string literal. strconv.Quote is not one: it
+// uses \a and \U000e0067, which JavaScript reads as letters.
+func jsQuote(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r == '\a' || !strconv.IsPrint(r) }) {
+		return strconv.Quote(s)
+	}
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case strconv.IsPrint(r):
+			b.WriteRune(r)
+		case r < 0x100:
+			fmt.Fprintf(&b, `\x%02x`, r)
+		case r < 0x10000:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			h, l := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, h, l)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 func parseRegex(s string) (any, error) {
@@ -857,13 +1036,13 @@ func (s *statement) String() string {
 	var b strings.Builder
 	b.WriteString("db")
 	if s.dbName != "" {
-		b.WriteString(".getSiblingDB(" + strconv.Quote(s.dbName) + ")")
+		b.WriteString(".getSiblingDB(" + jsQuote(s.dbName) + ")")
 	}
 	if s.kind == "coll" {
 		if identRe.MatchString(s.coll) && !dbProps[s.coll] {
 			b.WriteString("." + s.coll)
 		} else {
-			b.WriteString(".getCollection(" + strconv.Quote(s.coll) + ")")
+			b.WriteString(".getCollection(" + jsQuote(s.coll) + ")")
 		}
 	}
 	for _, c := range s.calls {
@@ -1005,9 +1184,39 @@ func parseStatement(src string) (*statement, error) {
 			if len(names) > 0 {
 				return nil, fmt.Errorf("unexpected property %q", names[0])
 			}
+			if c := st.scriptCall(); c != "" {
+				return nil, fmt.Errorf("%s() runs as JavaScript", c)
+			}
 			return st, nil
 		}
 	}
+}
+
+// cursorModifiers are the methods of a find or aggregate cursor that shape
+// the command; cursorEnds end the chain.
+var (
+	cursorModifiers = map[string]bool{"sort": true, "limit": true, "skip": true, "projection": true, "project": true, "hint": true,
+		"collation": true, "comment": true, "min": true, "max": true, "batchSize": true, "maxTimeMS": true, "allowDiskUse": true,
+		"readConcern": true, "let": true, "pretty": true}
+	cursorEnds = map[string]bool{"toArray": true, "count": true, "itcount": true, "size": true, "explain": true}
+)
+
+// scriptCall returns the first call after the operation that is a method
+// of its result (db.c.distinct("a").sort(), db.c.find().next()): only the
+// JavaScript runtime has it. "" when there is none.
+func (s *statement) scriptCall() string {
+	cursor := s.kind == "coll" && (s.method() == "find" || s.method() == "aggregate")
+	ended := !cursor
+	for i, c := range s.calls[1:] {
+		switch {
+		case c.name == "pretty" && i == len(s.calls)-2: // formatting only
+		case ended || !cursorModifiers[c.name] && !cursorEnds[c.name]:
+			return c.name
+		}
+		// explain() is allowed before the modifiers too
+		ended = ended || cursorEnds[c.name] && c.name != "explain"
+	}
+	return ""
 }
 
 func firstString(a []any) (string, bool) {

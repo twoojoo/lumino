@@ -197,7 +197,7 @@ func (Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		cl.Disconnect(context.Background())
 		return nil, err
 	}
-	c.lang = &language{}
+	c.lang = &language{database: c.database}
 	c.cat = &catalog{c: c}
 	return c, nil
 }
@@ -411,6 +411,15 @@ func (Driver) ParseURL(s string) (db.Config, bool, error) {
 			cfg.Params = map[string]string{}
 		}
 		cfg.Params[k] = v
+	}
+	if cfg.User != "" && dbName != "" && cfg.Param(paramSRV) == "" && cfg.Param("authMechanism") == "" && cfg.Param("authSource") == "" {
+		// the users of a connection string are in its database unless it
+		// says otherwise (Open looks in admin; the DNS record of a
+		// mongodb+srv one may tell)
+		if cfg.Params == nil {
+			cfg.Params = map[string]string{}
+		}
+		cfg.Params["authSource"] = dbName
 	}
 	if cfg.Params[paramSRV] == "true" && cfg.TLS.Mode == "" && q.Get("tls") != "false" && q.Get("ssl") != "false" {
 		cfg.TLS.Mode = "verify-full" // SRV implies TLS

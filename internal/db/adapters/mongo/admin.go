@@ -43,7 +43,7 @@ var stageTemplates = [][2]string{
 func (*language) StageTemplates() [][2]string { return stageTemplates }
 
 // Aggregate builds db.coll.aggregate([stages…, {$limit: n}]).
-func (*language) Aggregate(ref db.ObjectRef, stages []string, limit int) (string, error) {
+func (l *language) Aggregate(ref db.ObjectRef, stages []string, limit int) (string, error) {
 	parts := make([]string, 0, len(stages)+1)
 	for i, s := range stages {
 		v, err := parseValue(s)
@@ -54,17 +54,17 @@ func (*language) Aggregate(ref db.ObjectRef, stages []string, limit int) (string
 		if !ok || len(d) != 1 || !strings.HasPrefix(d[0].Key, "$") {
 			return "", fmt.Errorf("stage %d: a stage is a document with one operator, like {$match: {…}}", i+1)
 		}
-		parts = append(parts, strings.TrimSpace(s))
+		parts = append(parts, bare(s))
 	}
 	if limit > 0 {
 		parts = append(parts, "{$limit: "+strconv.Itoa(limit)+"}")
 	}
-	return collExpr(ref) + ".aggregate([" + strings.Join(parts, ", ") + "])", nil
+	return l.collOf(ref) + ".aggregate([" + strings.Join(parts, ", ") + "])", nil
 }
 
 // docArg validates a document argument.
 func docArg(name, s string) (string, error) {
-	s = strings.TrimSpace(s)
+	s = bare(s)
 	if s == "" {
 		return "{}", nil
 	}
@@ -76,7 +76,7 @@ func docArg(name, s string) (string, error) {
 
 // rolesArg validates a roles list: ["readWrite", {role: "read", db: "x"}].
 func rolesArg(s string) (string, error) {
-	s = strings.TrimSpace(s)
+	s = bare(s)
 	if s == "" {
 		return "[]", nil
 	}
@@ -94,7 +94,7 @@ func dbExpr(name string) string {
 	if name == "" {
 		return "db"
 	}
-	return "db.getSiblingDB(" + strconv.Quote(name) + ")"
+	return "db.getSiblingDB(" + jsQuote(name) + ")"
 }
 
 func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (string, error) {
@@ -106,7 +106,7 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 	}
 	coll := collExpr(ref)
 	if ref.Schema != "" && ref.Name != "" {
-		coll = dbExpr(ref.Schema) + ".getCollection(" + strconv.Quote(ref.Name) + ")"
+		coll = dbExpr(ref.Schema) + ".getCollection(" + jsQuote(ref.Name) + ")"
 	}
 	switch op {
 	case "createIndex":
@@ -129,7 +129,7 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 		if strings.TrimSpace(arg(0)) == "" {
 			return "", errors.New("index name missing")
 		}
-		return coll + ".dropIndex(" + strconv.Quote(arg(0)) + ")", nil
+		return coll + ".dropIndex(" + jsQuote(arg(0)) + ")", nil
 	case "setValidator":
 		v, err := docArg("validator", arg(0))
 		if err != nil {
@@ -153,7 +153,7 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 			return "", fmt.Errorf("validation action %q: error or warn", action)
 		}
 		return fmt.Sprintf("%s.runCommand({collMod: %s, validator: %s, validationLevel: %q, validationAction: %q})",
-			dbExpr(ref.Schema), strconv.Quote(ref.Name), v, level, action), nil
+			dbExpr(ref.Schema), jsQuote(ref.Name), v, level, action), nil
 	case "listUsers":
 		return dbExpr(ref.Schema) + ".runCommand({usersInfo: 1})", nil
 	case "createUser":
@@ -168,12 +168,12 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s.runCommand({createUser: %s, pwd: %s, roles: %s})", dbExpr(ref.Schema), strconv.Quote(user), strconv.Quote(arg(1)), roles), nil
+		return fmt.Sprintf("%s.runCommand({createUser: %s, pwd: %s, roles: %s})", dbExpr(ref.Schema), jsQuote(user), jsQuote(arg(1)), roles), nil
 	case "dropUser":
 		if strings.TrimSpace(arg(0)) == "" {
 			return "", errors.New("user name missing")
 		}
-		return fmt.Sprintf("%s.runCommand({dropUser: %s})", dbExpr(ref.Schema), strconv.Quote(arg(0))), nil
+		return fmt.Sprintf("%s.runCommand({dropUser: %s})", dbExpr(ref.Schema), jsQuote(arg(0))), nil
 	case "grantRoles", "revokeRoles":
 		roles, err := rolesArg(arg(1))
 		if err != nil {
@@ -183,13 +183,13 @@ func (*language) AdminStatement(op string, ref db.ObjectRef, args ...string) (st
 		if op == "revokeRoles" {
 			cmd = "revokeRolesFromUser"
 		}
-		return fmt.Sprintf("%s.runCommand({%s: %s, roles: %s})", dbExpr(ref.Schema), cmd, strconv.Quote(arg(0)), roles), nil
+		return fmt.Sprintf("%s.runCommand({%s: %s, roles: %s})", dbExpr(ref.Schema), cmd, jsQuote(arg(0)), roles), nil
 	case "hideIndex", "unhideIndex":
 		if strings.TrimSpace(arg(0)) == "" {
 			return "", errors.New("index name missing")
 		}
 		return fmt.Sprintf("%s.runCommand({collMod: %s, index: {name: %s, hidden: %t}})",
-			dbExpr(ref.Schema), strconv.Quote(ref.Name), strconv.Quote(arg(0)), op == "hideIndex"), nil
+			dbExpr(ref.Schema), jsQuote(ref.Name), jsQuote(arg(0)), op == "hideIndex"), nil
 	case "setProfiler":
 		level, err := strconv.Atoi(strings.TrimSpace(arg(0)))
 		if err != nil || level < 0 || level > 2 {

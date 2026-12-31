@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,18 +22,66 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/ast"
+	jsparser "github.com/dop251/goja/parser"
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
 
 	"github.com/twoojoo/lumino/internal/db"
 )
 
 // jsShell is the runtime of a session.
 type jsShell struct {
-	s       *session
-	r       *goja.Runtime
-	ctx     context.Context
-	out     []string
-	cursors map[*goja.Object]*jsCursor
+	s     *session
+	r     *goja.Runtime
+	ctx   context.Context
+	out   []string
+	depth int // of the value being converted
+	// server cursors opened by scripts and not read to the end
+	open map[*mongo.Cursor]struct{}
+}
+
+// Limits of scripts: the stack of a goroutine can't be exhausted (the
+// whole application would end), an array bigger than a document is a
+// mistake.
+const (
+	maxCallDepth  = 5000
+	maxValueDepth = 200 // MongoDB stores 100 levels
+	maxArray      = 16 << 20
+)
+
+// cursorSym is the hidden property of cursor objects: their *jsCursor.
+var cursorSym = goja.NewSymbol("cursor")
+
+// cursorOf returns the cursor of a script object (nil for the others).
+func cursorOf(v goja.Value) *jsCursor {
+	o, ok := v.(*goja.Object)
+	if !ok || o.ClassName() != "Object" {
+		return nil
+	}
+	v = o.GetSymbol(cursorSym)
+	if v == nil {
+		return nil
+	}
+	c, _ := v.Export().(*jsCursor)
+	return c
+}
+
+// closeCursors closes the cursors scripts left open.
+func (j *jsShell) closeCursors() {
+	for c := range j.open {
+		c.Close(context.Background())
+	}
+	clear(j.open)
+}
+
+// track keeps the list of open cursors after a read of res.
+func (j *jsShell) track(res *result, before *mongo.Cursor) {
+	if before != nil && res.cur == nil {
+		delete(j.open, before)
+	} else if res.cur != nil {
+		j.open[res.cur] = struct{}{}
+	}
 }
 
 // jsCursor is a find / aggregate not run yet (modifiers are chained) or
@@ -53,6 +103,8 @@ func (b *jsBSON) ToString() string {
 		return x.String()
 	case int64:
 		return strconv.FormatInt(x, 10)
+	case int32:
+		return strconv.FormatInt(int64(x), 10)
 	case float64:
 		return strconv.FormatFloat(x, 'g', -1, 64)
 	case bson.Binary:
@@ -67,10 +119,12 @@ func (b *jsBSON) ToHexString() string { return b.ToString() }
 func (b *jsBSON) Inspect() string     { return shellLit(b.V) }
 func (b *jsBSON) ToJSON() any         { return nested(b.V) }
 
-// ValueOf makes Long and Double usable in arithmetic.
+// ValueOf makes Int32, Long and Double usable in arithmetic.
 func (b *jsBSON) ValueOf() any {
 	switch x := b.V.(type) {
 	case int64:
+		return float64(x)
+	case int32:
 		return float64(x)
 	case float64:
 		return x
@@ -118,8 +172,9 @@ func (s *session) shell() *jsShell {
 func (j *jsShell) interrupt() { j.r.Interrupt(context.Canceled) }
 
 func newJSShell(s *session) *jsShell {
-	j := &jsShell{s: s, r: goja.New(), cursors: map[*goja.Object]*jsCursor{}}
+	j := &jsShell{s: s, r: goja.New(), open: map[*mongo.Cursor]struct{}{}}
 	r := j.r
+	r.SetMaxCallStackSize(maxCallDepth)
 	r.SetFieldNameMapper(goja.UncapFieldNameMapper())
 	must := func(err error) {
 		if err != nil {
@@ -147,7 +202,7 @@ func newJSShell(s *session) *jsShell {
 		}
 	}))
 	for _, name := range []string{"ObjectId", "ObjectID", "ISODate", "NumberLong", "Long", "NumberInt", "Int32", "Double",
-		"NumberDecimal", "Decimal128", "UUID", "BinData", "HexData", "Timestamp", "MinKey", "MaxKey", "Code"} {
+		"NumberDecimal", "Decimal128", "UUID", "BinData", "HexData", "Timestamp", "MinKey", "MaxKey", "Code", "BSONSymbol", "DBPointer"} {
 		name := name
 		must(r.Set(name, func(call goja.ConstructorCall) *goja.Object {
 			return j.helper(name, call.Arguments).ToObject(r)
@@ -178,16 +233,57 @@ func (j *jsShell) run(ctx context.Context, src string) (*result, error) {
 	j.r.ClearInterrupt()
 	stop := context.AfterFunc(ctx, j.interrupt)
 	defer stop()
-	v, err := j.r.RunString(src)
+	v, err := j.r.RunString(j.redeclarable(src))
 	if err != nil {
 		return nil, j.scriptError(ctx, err)
 	}
-	res, err := j.toResult(ctx, v)
+	// reading the value may run code of the script (getters): in the
+	// runtime, which turns what it throws into an error
+	var res *result
+	read, _ := goja.AssertFunction(j.r.ToValue(func(goja.FunctionCall) goja.Value {
+		res, err = j.toResult(ctx, v)
+		return goja.Undefined()
+	}))
+	if _, jerr := read(goja.Undefined()); jerr != nil {
+		err = jerr
+	}
 	if err != nil {
 		return nil, j.scriptError(ctx, err)
 	}
 	res.msgs = append(append([]string{}, j.out...), res.msgs...)
 	return res, nil
+}
+
+// redeclarable makes the variables of a script declarable again, like in
+// mongosh (a script is run many times in a console): its top-level let and
+// const become var, same length to keep the positions of errors.
+func (j *jsShell) redeclarable(src string) string {
+	prog, err := jsparser.ParseFile(nil, "", src, 0)
+	if err != nil {
+		return src // reported by the runtime
+	}
+	out := []byte(src)
+	for _, st := range prog.Body {
+		d, ok := st.(*ast.LexicalDeclaration)
+		if !ok {
+			continue
+		}
+		at := int(d.Idx) - 1
+		for _, kw := range []string{"let", "const"} {
+			if at >= 0 && strings.HasPrefix(src[at:], kw) {
+				copy(out[at:], "var  "[:len(kw)])
+			}
+		}
+		for _, b := range d.List {
+			// "let x" starts undefined, whatever the last run left
+			if id, ok := b.Target.(*ast.Identifier); ok && b.Initializer == nil {
+				if v := j.r.Get(id.Name.String()); v != nil {
+					_ = j.r.Set(id.Name.String(), goja.Undefined())
+				}
+			}
+		}
+	}
+	return string(out)
 }
 
 // positions in runtime errors (stack) and in syntax errors (message)
@@ -204,6 +300,10 @@ func (j *jsShell) scriptError(ctx context.Context, err error) error {
 			return ctx.Err()
 		}
 		return errors.New("interrupted")
+	}
+	var so *goja.StackOverflowError
+	if errors.As(err, &so) {
+		return &db.Error{Msg: "RangeError: too much recursion", Err: err}
 	}
 	var ex *goja.Exception
 	if errors.As(err, &ex) {
@@ -248,7 +348,7 @@ func (j *jsShell) display(v goja.Value) string {
 		return s
 	}
 	if o, ok := v.(*goja.Object); ok {
-		if _, isCursor := j.cursors[o]; isCursor {
+		if cursorOf(o) != nil {
 			return "[cursor]"
 		}
 		if _, isFn := goja.AssertFunction(v); isFn {
@@ -275,6 +375,11 @@ func (j *jsShell) mustBSON(v goja.Value) any {
 // toBSON converts a script value: objects keep their key order, integers
 // are Int32 (Int64 beyond), Date is a BSON date.
 func (j *jsShell) toBSON(v goja.Value) (any, error) {
+	if j.depth >= maxValueDepth {
+		return nil, errors.New("the value is nested too deeply (does it contain itself?)")
+	}
+	j.depth++
+	defer func() { j.depth-- }()
 	if v == nil || goja.IsUndefined(v) {
 		return bson.Undefined{}, nil
 	}
@@ -293,11 +398,24 @@ func (j *jsShell) toBSON(v goja.Value) (any, error) {
 			return x, nil
 		case string, bool:
 			return x, nil
+		case *big.Int:
+			if !x.IsInt64() {
+				return nil, fmt.Errorf("%s doesn't fit a 64-bit integer", x)
+			}
+			return x.Int64(), nil
 		}
 		return v.String(), nil
 	}
-	if _, isCursor := j.cursors[o]; isCursor {
+	if cursorOf(o) != nil {
 		return nil, errors.New("a cursor is not a value: call toArray()")
+	}
+	switch o.ClassName() {
+	case "Array":
+		return j.arrayToBSON(o, nil)
+	case "Object":
+		if o.ExportType() == plainObject { // exporting it would copy its whole tree
+			return j.objectToBSON(o)
+		}
 	}
 	switch x := o.Export().(type) {
 	case *jsBSON:
@@ -308,29 +426,20 @@ func (j *jsShell) toBSON(v goja.Value) (any, error) {
 		return bson.NewDateTimeFromTime(x), nil
 	}
 	switch o.ClassName() {
-	case "Array":
-		n := int(o.Get("length").ToInteger())
-		a := make(bson.A, n)
-		for i := 0; i < n; i++ {
-			e, err := j.toBSON(o.Get(strconv.Itoa(i)))
-			if err != nil {
-				return nil, err
-			}
-			if _, u := e.(bson.Undefined); u {
-				e = nil
-			}
-			a[i] = e
-		}
-		return a, nil
 	case "Date":
-		if t, ok := o.Export().(time.Time); ok {
-			return bson.NewDateTimeFromTime(t), nil
-		}
+		return nil, errors.New("invalid date")
 	case "RegExp":
 		return bson.Regex{Pattern: o.Get("source").String(), Options: o.Get("flags").String()}, nil
 	case "Function":
 		return nil, errors.New("a function is not a value")
 	}
+	return j.objectToBSON(o)
+}
+
+// plainObject is the export type of objects made by scripts.
+var plainObject = reflect.TypeFor[map[string]any]()
+
+func (j *jsShell) objectToBSON(o *goja.Object) (any, error) {
 	d := bson.D{}
 	for _, k := range o.Keys() {
 		e, err := j.toBSON(o.Get(k))
@@ -338,11 +447,63 @@ func (j *jsShell) toBSON(v goja.Value) (any, error) {
 			return nil, err
 		}
 		if _, u := e.(bson.Undefined); u {
-			continue // like the drivers: undefined fields are left out
+			// null, like in mongosh: a filter must not lose a condition
+			// because its variable isn't set
+			e = nil
 		}
 		d = append(d, bson.E{Key: k, Value: e})
 	}
 	return d, nil
+}
+
+// arrayToBSON converts an array; raw, when not nil, is the stored array it
+// was made from, whose unchanged values keep their types.
+func (j *jsShell) arrayToBSON(o *goja.Object, raw bson.A) (any, error) {
+	n := o.Get("length").ToInteger()
+	if n > maxArray {
+		return nil, fmt.Errorf("an array of %d values is too big for a document", n)
+	}
+	a := make(bson.A, n)
+	for i := range a {
+		v := o.Get(strconv.Itoa(i))
+		var e any
+		var err error
+		if i < len(raw) {
+			e, err = j.keepType(v, raw[i])
+		} else {
+			e, err = j.toBSON(v)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if _, u := e.(bson.Undefined); u {
+			e = nil
+		}
+		a[i] = e
+	}
+	return a, nil
+}
+
+// keepType converts a value read from a document, with the BSON type of
+// the stored one when it is still the same (NumberLong(5) stays a long,
+// also in arrays).
+func (j *jsShell) keepType(v goja.Value, raw any) (any, error) {
+	o, isObj := v.(*goja.Object)
+	if !isObj {
+		if v != nil && v.SameAs(j.toJS(raw)) {
+			return raw, nil
+		}
+		return j.toBSON(v)
+	}
+	if arr, ok := raw.(bson.A); ok && o.ClassName() == "Array" {
+		if j.depth >= maxValueDepth {
+			return j.toBSON(v) // the error
+		}
+		j.depth++
+		defer func() { j.depth-- }()
+		return j.arrayToBSON(o, arr)
+	}
+	return j.toBSON(v)
 }
 
 // toJS converts a BSON value for scripts.
@@ -385,19 +546,33 @@ func (j *jsShell) toJS(v any) goja.Value {
 	return r.ToValue(&jsBSON{V: v})
 }
 
-// args converts the arguments of a call.
-func (j *jsShell) args(call goja.FunctionCall) []any {
-	a := make([]any, len(call.Arguments))
-	for i, v := range call.Arguments {
+// optionsArg is the position of the options of the methods: an undefined
+// option is an absent one (in filters and documents it is null).
+var optionsArg = map[string]int{"find": 2, "findOne": 2, "distinct": 2, "updateOne": 2, "updateMany": 2, "update": 2, "replaceOne": 2,
+	"findOneAndUpdate": 2, "findOneAndReplace": 2, "findOneAndDelete": 1, "aggregate": 1, "countDocuments": 1, "count": 1,
+	"insertOne": 1, "insertMany": 1, "insert": 1, "deleteOne": 1, "deleteMany": 1, "remove": 1, "bulkWrite": 1, "createIndex": 1,
+	"createIndexes": 1, "createCollection": 1, "createView": 3}
+
+// args converts the arguments of a method call.
+func (j *jsShell) args(method string, call goja.FunctionCall) []any {
+	vals := call.Arguments
+	// trailing undefined arguments are absent ones
+	for len(vals) > 0 && goja.IsUndefined(vals[len(vals)-1]) {
+		vals = vals[:len(vals)-1]
+	}
+	a := make([]any, len(vals))
+	for i, v := range vals {
 		b := j.mustBSON(v)
 		if _, u := b.(bson.Undefined); u {
 			b = nil
 		}
+		if at, ok := optionsArg[method]; ok && i == at {
+			if d, ok := b.(bson.D); ok {
+				o := v.(*goja.Object)
+				b = slices.DeleteFunc(slices.Clone(d), func(e bson.E) bool { return goja.IsUndefined(o.Get(e.Key)) })
+			}
+		}
 		a[i] = b
-	}
-	// trailing undefined arguments are absent ones
-	for len(a) > 0 && a[len(a)-1] == nil && goja.IsUndefined(call.Arguments[len(a)-1]) {
-		a = a[:len(a)-1]
 	}
 	return a
 }
@@ -480,7 +655,7 @@ func (d *dbDyn) Get(key string) goja.Value {
 	}
 	if jsDBMethods[key] {
 		return j.r.ToValue(func(fc goja.FunctionCall) goja.Value {
-			st := &statement{kind: "db", dbName: d.name, calls: []call{{name: key, args: j.args(fc)}}}
+			st := &statement{kind: "db", dbName: d.name, calls: []call{{name: key, args: j.args(key, fc)}}}
 			return j.value(key, j.op(st))
 		})
 	}
@@ -517,7 +692,7 @@ func (c *collDyn) Get(key string) goja.Value {
 	switch {
 	case key == "find" || key == "aggregate":
 		return j.r.ToValue(func(fc goja.FunctionCall) goja.Value {
-			a := j.args(fc)
+			a := j.args(key, fc)
 			if key == "aggregate" && len(a) > 0 {
 				if _, isArr := a[0].(bson.A); !isArr {
 					a = []any{bson.A(a)} // stages as arguments
@@ -532,7 +707,7 @@ func (c *collDyn) Get(key string) goja.Value {
 		return j.r.ToValue(func() string { return j.s.dbName(c.db) + "." + c.nm })
 	case jsCollMethods[key]:
 		return j.r.ToValue(func(fc goja.FunctionCall) goja.Value {
-			st := &statement{kind: "coll", dbName: c.db, coll: c.nm, calls: []call{{name: key, args: j.args(fc)}}}
+			st := &statement{kind: "coll", dbName: c.db, coll: c.nm, calls: []call{{name: key, args: j.args(key, fc)}}}
 			return j.value(key, j.op(st))
 		})
 	}
@@ -603,13 +778,13 @@ func (j *jsShell) value(method string, res *result) goja.Value {
 func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	r := j.r
 	o := r.NewObject()
-	j.cursors[o] = c
+	_ = o.DefineDataPropertySymbol(cursorSym, r.ToValue(c), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 	chain := func(name string) func(goja.FunctionCall) goja.Value {
 		return func(fc goja.FunctionCall) goja.Value {
 			if c.res != nil {
 				panic(r.NewTypeError("the cursor is already being read"))
 			}
-			c.st.calls = append(c.st.calls, call{name: name, args: j.args(fc)})
+			c.st.calls = append(c.st.calls, call{name: name, args: j.args(name, fc)})
 			return o
 		}
 	}
@@ -621,11 +796,22 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	open := func() *result {
 		if c.res == nil {
 			c.res = j.op(c.st)
+			j.track(c.res, nil)
 		}
 		return c.res
 	}
+	// read moves the cursor
+	read := func() (bson.D, bool, error) {
+		res := open()
+		before := res.cur
+		defer j.track(res, before)
+		return res.next(j.ctx)
+	}
+	if c.st.method() == "aggregate" && classify(c.st).Modifies() {
+		open() // $out and $merge run at once, like in mongosh
+	}
 	next := func() goja.Value {
-		d, ok, err := open().next(j.ctx)
+		d, ok, err := read()
 		if err != nil {
 			panic(r.NewGoError(mapError(err)))
 		}
@@ -637,14 +823,20 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	_ = o.Set("next", next)
 	_ = o.Set("tryNext", next)
 	_ = o.Set("hasNext", func() bool {
-		ok, err := open().hasNext(j.ctx)
+		res := open()
+		before := res.cur
+		ok, err := res.hasNext(j.ctx)
+		j.track(res, before)
 		if err != nil {
 			panic(r.NewGoError(mapError(err)))
 		}
 		return ok
 	})
 	_ = o.Set("toArray", func() goja.Value {
-		docs := j.docs(open())
+		res := open()
+		before := res.cur
+		docs := j.docs(res)
+		j.track(res, before)
 		items := make([]any, len(docs))
 		for i, d := range docs {
 			items[i] = j.toJS(d)
@@ -656,10 +848,10 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 		if !ok {
 			panic(r.NewTypeError("a function is needed"))
 		}
-		res := open()
+		open()
 		var out []any
 		for {
-			d, ok, err := res.next(j.ctx)
+			d, ok, err := read()
 			if err != nil {
 				panic(r.NewGoError(mapError(err)))
 			}
@@ -685,7 +877,23 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	_ = o.Set("map", func(fn goja.Value) goja.Value { return each(fn, true) })
 	count := func() int64 {
 		st := *c.st
-		st.calls = append(append([]call{}, c.st.calls...), call{name: "count"})
+		how := "count"
+		if st.method() == "aggregate" {
+			how = "itcount"
+			if c.res != nil {
+				// already run (a second $out would write again)
+				n := int64(0)
+				for {
+					if _, ok, err := read(); err != nil {
+						panic(r.NewGoError(mapError(err)))
+					} else if !ok {
+						return n
+					}
+					n++
+				}
+			}
+		}
+		st.calls = append(append([]call{}, c.st.calls...), call{name: how})
 		res := j.op(&st)
 		defer res.Close()
 		if d := j.docs(res); len(d) > 0 {
@@ -699,7 +907,7 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	_ = o.Set("size", count)
 	_ = o.Set("explain", func(fc goja.FunctionCall) goja.Value {
 		st := *c.st
-		st.calls = append(append([]call{}, c.st.calls...), call{name: "explain", args: j.args(fc)})
+		st.calls = append(append([]call{}, c.st.calls...), call{name: "explain", args: j.args("explain", fc)})
 		res := j.op(&st)
 		defer res.Close()
 		d := j.docs(res)
@@ -710,7 +918,9 @@ func (j *jsShell) cursorObject(c *jsCursor) goja.Value {
 	})
 	_ = o.Set("close", func() {
 		if c.res != nil {
+			before := c.res.cur
 			c.res.Close()
+			j.track(c.res, before)
 		}
 	})
 	return o
@@ -724,11 +934,14 @@ func (j *jsShell) toResult(ctx context.Context, v goja.Value) (*result, error) {
 		return written(-1), nil
 	}
 	if o, ok := v.(*goja.Object); ok {
-		if c, isCursor := j.cursors[o]; isCursor {
+		if c := cursorOf(o); c != nil {
 			if c.res != nil {
-				// partly read: the remaining documents
-				res := c.res
-				return cursorRest(ctx, res)
+				// partly read: the remaining documents (the cursor is
+				// closed with the result)
+				if c.res.cur != nil {
+					delete(j.open, c.res.cur)
+				}
+				return cursorRest(ctx, c.res)
 			}
 			if err := j.gate(c.st); err != nil {
 				return nil, err
@@ -863,17 +1076,18 @@ func (p *docDyn) toBSON() (any, error) {
 	for _, k := range p.Keys() {
 		raw, had := p.field(k)
 		if v, ok := p.vals[k]; ok {
-			if _, isObj := v.(*goja.Object); !isObj && had && v.SameAs(p.j.toJS(raw)) {
-				// read, not changed: keep the BSON type (NumberLong(5) stays a long)
-				d = append(d, bson.E{Key: k, Value: raw})
-				continue
+			var b any
+			var err error
+			if had {
+				b, err = p.j.keepType(v, raw)
+			} else {
+				b, err = p.j.toBSON(v)
 			}
-			b, err := p.j.toBSON(v)
 			if err != nil {
 				return nil, err
 			}
-			if _, u := b.(bson.Undefined); u {
-				continue
+			if _, u := b.(bson.Undefined); u && !had {
+				b = nil
 			}
 			d = append(d, bson.E{Key: k, Value: b})
 			continue
