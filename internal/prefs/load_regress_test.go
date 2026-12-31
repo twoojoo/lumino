@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/twoojoo/lumino/internal/ai"
@@ -147,5 +148,76 @@ func TestTwoInstancesKeepConnections(t *testing.T) {
 	}
 	if c, _ := prefs.Load().Conn("a"); c.Name != "mine" {
 		t.Errorf("a = %q: the second window didn't change it again", c.Name)
+	}
+}
+
+// A connection deleted in a window goes away from the others, unless they use
+// or changed it.
+func TestTwoInstancesDeleteConnection(t *testing.T) {
+	t.Setenv("LUMINO_CONFIG_DIR", t.TempDir())
+	save := func(p *prefs.Prefs) {
+		t.Helper()
+		if err := p.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := func(p *prefs.Prefs) string {
+		s := []string{}
+		for _, c := range p.Connections {
+			s = append(s, c.ID)
+		}
+		slices.Sort(s)
+		return strings.Join(s, " ")
+	}
+	first := prefs.Load()
+	for _, id := range []string{"changed", "idle", "used", "z"} {
+		first.PutConn(db.Config{ID: id, Name: id, Driver: "sqlite"})
+	}
+	first.SaveQuery(prefs.SavedQuery{Name: "q", ConnID: "idle", SQL: "SELECT 1"})
+	save(first)
+	second := prefs.Load()
+	second.InUse = func(id string) bool { return id == "used" }
+
+	for _, id := range []string{"changed", "idle", "used"} {
+		first.RemoveConn(id)
+	}
+	save(first)
+	second.PutConn(db.Config{ID: "changed", Name: "renamed", Driver: "sqlite"})
+	save(second)
+	for i, p := range []*prefs.Prefs{second, prefs.Load()} {
+		if got := ids(p); got != "changed used z" || len(p.SavedQueries) != 0 {
+			t.Errorf("%d: connections %q, queries %+v", i, got, p.SavedQueries)
+		}
+	}
+	// the first window shows again what the second one kept, and it stays
+	save(first)
+	save(second)
+	if got := ids(first) + "|" + ids(second) + "|" + ids(prefs.Load()); got != "changed used z|changed used z|changed used z" {
+		t.Errorf("connections %q", got)
+	}
+}
+
+// A settings file reset by another window (it was corrupted) deletes nothing.
+func TestResetFileKeepsConnections(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("LUMINO_CONFIG_DIR", dir)
+	first := prefs.Load()
+	first.PutConn(db.Config{ID: "a", Name: "a", Driver: "sqlite"})
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := prefs.Load()
+	other.PutConn(db.Config{ID: "b", Name: "b", Driver: "sqlite"})
+	if err := other.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(prefs.Load().Connections); n != 2 {
+		t.Errorf("%d connections, want 2", n)
 	}
 }

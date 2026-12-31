@@ -70,6 +70,14 @@ type Prefs struct {
 	// UIScale enlarges or shrinks the whole interface (1 = 100%).
 	UIScale float64        `json:"uiScale,omitempty"`
 	Extra   map[string]any `json:"extra,omitempty"`
+	// Deleted are the ids of the last connections deleted: the other windows
+	// drop them. A connection only missing from the file is kept, since the
+	// file may have been reset.
+	Deleted []string `json:"deletedConnections,omitempty"`
+
+	// InUse tells the connections that another window can't take away from
+	// this one (connected or with open tabs).
+	InUse func(id string) bool `json:"-"`
 
 	// LoadError reports a settings file that could not be parsed (moved
 	// aside) or read (left in place, and Save refuses to overwrite it).
@@ -162,7 +170,8 @@ func (p *Prefs) items() map[string]string {
 
 // merge takes in the connections and saved queries that another window of the
 // app added or changed since the file was read; the ones changed here win.
-// Nothing is removed: a connection may be in use.
+// Connections deleted there go away here too, unless they are in use or were
+// changed here: those are kept, and saved again.
 func (p *Prefs) merge() {
 	b, err := os.ReadFile(p.path)
 	if err != nil || bytes.Equal(b, p.saved) {
@@ -178,13 +187,25 @@ func (p *Prefs) merge() {
 		base, known := p.base[k]
 		return !here && !known, here && mine == base && theirs[k] != base
 	}
+	for _, id := range disk.Deleted {
+		if slices.Contains(p.Deleted, id) {
+			continue
+		}
+		k := "conn:" + id
+		if mine, here := ours[k]; here && (mine != p.base[k] || p.InUse != nil && p.InUse(id)) {
+			continue
+		}
+		p.RemoveConn(id)
+	}
 	for _, c := range disk.Connections {
 		if add, replace := take(connItem(c)); add || replace {
 			p.PutConn(c)
 		}
 	}
 	for _, q := range disk.SavedQueries {
-		if add, replace := take(queryItem(q)); add {
+		if add, replace := take(queryItem(q)); add && slices.Contains(p.Deleted, q.ConnID) {
+			continue
+		} else if add {
 			p.SavedQueries = append(p.SavedQueries, q)
 		} else if replace {
 			i := slices.IndexFunc(p.SavedQueries, func(x SavedQuery) bool { return queryItem(x) == queryItem(q) })
@@ -224,6 +245,7 @@ func (p *Prefs) PutConn(c db.Config) {
 		s.Secret = ""
 		c.SSH = &s
 	}
+	p.Deleted = slices.DeleteFunc(p.Deleted, func(id string) bool { return id == c.ID })
 	for i := range p.Connections {
 		if p.Connections[i].ID == c.ID {
 			p.Connections[i] = c
@@ -233,8 +255,15 @@ func (p *Prefs) PutConn(c db.Config) {
 	p.Connections = append(p.Connections, c)
 }
 
+// maxDeleted bounds the deleted connections remembered.
+const maxDeleted = 100
+
 // RemoveConn deletes a connection and its saved queries.
 func (p *Prefs) RemoveConn(id string) {
+	if !slices.Contains(p.Deleted, id) {
+		p.Deleted = append(p.Deleted, id)
+		p.Deleted = slices.Delete(p.Deleted, 0, max(0, len(p.Deleted)-maxDeleted))
+	}
 	p.Connections = slices.DeleteFunc(p.Connections, func(c db.Config) bool { return c.ID == id })
 	p.SavedQueries = slices.DeleteFunc(p.SavedQueries, func(q SavedQuery) bool { return q.ConnID == id })
 	p.Tabs = slices.DeleteFunc(p.Tabs, func(t TabState) bool { return t.ConnID == id })

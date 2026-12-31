@@ -157,6 +157,7 @@ func Run(opts Options) error {
 func newApp(opts Options, w *app.Window) *App {
 	a := App{opts: opts, th: newTheme(), w: w, prefs: prefs.Load(), conns: map[string]*connState{},
 		tipTags: map[string]*tipTag{}, sels: map[string]*selState{}}
+	a.prefs.InUse = a.connInUse
 	setTheme(a.th, a.prefs.Theme)
 	if w != nil {
 		a.notifier = notify.New(AppName)
@@ -755,6 +756,19 @@ func (a *App) savePrefs() {
 	if err := a.prefs.Save(); err != nil {
 		a.flash("save preferences: "+err.Error(), true)
 	}
+	for id := range a.conns { // deleted in another window
+		if _, ok := a.prefs.Conn(id); !ok && !a.connInUse(id) {
+			delete(a.conns, id)
+		}
+	}
+}
+
+// connInUse reports whether a connection is open or has tabs.
+func (a *App) connInUse(id string) bool {
+	if cs, ok := a.conns[id]; ok && cs.status != stIdle {
+		return true
+	}
+	return a.findTab(func(t Tab) bool { return t.ConnID() == id }) >= 0
 }
 
 // UI scale steps (Ctrl+= / Ctrl+- / Ctrl+0, Preferences → Interface size).
