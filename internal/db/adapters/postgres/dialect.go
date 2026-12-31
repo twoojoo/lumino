@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"encoding/hex"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,6 +117,11 @@ func NewDialect() *Dialect {
 
 // Literal adds casts for JSON and UUID values.
 func (d *Dialect) Literal(v any, k db.Kind) string {
+	if f, ok := v.(float64); ok && float64(float32(f)) != f {
+		// quoted, it takes the type of the column: a real 0.1 isn't equal
+		// to the double precision 0.1
+		return d.QuoteString(strconv.FormatFloat(f, 'g', -1, 64))
+	}
 	s := d.BaseDialect.Literal(v, k)
 	if v == nil {
 		return s

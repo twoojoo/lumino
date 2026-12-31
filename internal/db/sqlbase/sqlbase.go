@@ -35,6 +35,8 @@ type Hooks struct {
 	Convert func(col *db.Column, v any) any
 	// ReturnsRows overrides the statement classification.
 	ReturnsRows func(stmt string) bool
+	// Refuse tells why a statement can't be run by this client (nil = it can).
+	Refuse func(stmt string) error
 	// SessionInit runs on every new session connection.
 	SessionInit func(ctx context.Context, c *sql.Conn) error
 	// SessionID returns the server id of a session (for Cancel).
@@ -305,6 +307,11 @@ func (s *Session) Execute(ctx context.Context, stmt string, args ...any) (_ db.R
 		return nil, err
 	}
 	defer s.op.Unlock()
+	if s.c.H.Refuse != nil {
+		if err := s.c.H.Refuse(stmt); err != nil {
+			return nil, err
+		}
+	}
 	s.closeCursor()
 	if s.conn == nil {
 		if err := s.connect(ctx); err != nil {

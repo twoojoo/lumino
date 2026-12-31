@@ -17,6 +17,7 @@ import (
 
 	"github.com/twoojoo/lumino/internal/db"
 	"github.com/twoojoo/lumino/internal/db/sqlbase"
+	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
 func init() { db.Register(Driver{}) }
@@ -65,6 +66,10 @@ func ConnConfig(cfg *db.Config, defPort int, defDB string) (*pgx.ConnConfig, err
 	cc.Fallbacks = nil
 	cc.RuntimeParams = map[string]string{"application_name": "lumino"}
 	cc.OnNotice = collectNotice
+	// the default mode caches the prepared statements of each connection: a
+	// query repeated after an ALTER TABLE would fail with "cached plan must
+	// not change result type", aborting the open transaction
+	cc.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
 	tc, err := cfg.TLS.TLS(host)
 	if err != nil {
 		return nil, err
@@ -231,7 +236,9 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 // Hooks are the PostgreSQL session hooks.
 func Hooks() sqlbase.Hooks {
 	return sqlbase.Hooks{
-		Kind: KindOf,
+		Kind:    KindOf,
+		Convert: convert,
+		Refuse:  refuseCopy,
 		// cancel through the server: cancelling the context would make pgx
 		// drop the connection (and the session's transaction with it)
 		SessionID: func(ctx context.Context, c *sql.Conn) (string, error) {
@@ -268,6 +275,68 @@ func Hooks() sqlbase.Hooks {
 		Notices:  sessionNotices,
 		MapError: MapError,
 	}
+}
+
+// refuseCopy refuses COPY … FROM STDIN and TO STDOUT, whose data travels
+// outside of the statement: the server would wait forever for rows that
+// never come (and can't be cancelled meanwhile), or its rows would be lost.
+func refuseCopy(stmt string) error {
+	prev, depth, first := "", 0, true
+	for _, t := range sqlx.Tokens(stmt, &LexOptions) {
+		s := strings.ToUpper(stmt[t.Start:t.End])
+		switch t.Kind {
+		case sqlx.TSpace, sqlx.TComment:
+			continue
+		case sqlx.TPunct:
+			switch s {
+			case "(":
+				depth++
+			case ")":
+				depth--
+			}
+		case sqlx.TWord:
+			if first && s != "COPY" {
+				return nil
+			}
+			if depth == 0 && prev == "FROM" && s == "STDIN" {
+				return errors.New("COPY … FROM STDIN can't run here: its rows are sent by the client (use psql, or INSERT)")
+			}
+			if depth == 0 && prev == "TO" && s == "STDOUT" {
+				return errors.New("COPY … TO STDOUT can't run here: run the query and export its result")
+			}
+		}
+		if first && s != ";" {
+			if t.Kind != sqlx.TWord {
+				return nil
+			}
+			first = false
+		}
+		prev = s
+	}
+	return nil
+}
+
+// convert fixes values the driver can't represent faithfully.
+func convert(col *db.Column, v any) any {
+	switch x := v.(type) {
+	case float64:
+		if col.DBType == "FLOAT4" {
+			return float32(x) // widened by database/sql: 0.1 was 0.10000000149011612
+		}
+	case time.Time:
+		if _, off := x.Zone(); off%60 != 0 {
+			// local mean time (before ~1900): offsets are written in minutes
+			x = x.In(time.FixedZone("", off-off%60))
+		}
+		if x.Year() <= 0 {
+			// astronomical years, unknown to the server: 0 is 1 BC
+			s := db.FormatTime(x, col.Kind)
+			i := strings.IndexByte(s[1:], '-') + 1
+			return fmt.Sprintf("%04d%s BC", 1-x.Year(), s[i:])
+		}
+		return x
+	}
+	return v
 }
 
 // notices buffers the server notices of each session connection.

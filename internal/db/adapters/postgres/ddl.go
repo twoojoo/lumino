@@ -88,6 +88,7 @@ func (c *Catalog) tableDDL(ctx context.Context, ref db.ObjectRef) (string, error
 	}
 	rels, err := sqlbase.Recs(ctx, c.DB, `
 SELECT c.relkind AS kind, c.relispartition AS ispart, c.relpersistence AS persistence,
+       COALESCE(array_to_string(c.reloptions, E'\x1f'), '') AS opts,
        COALESCE((SELECT string_agg(pn.nspname || E'\x1e' || pc.relname, E'\x1f' ORDER BY i.inhseqno) FROM pg_catalog.pg_inherits i
                  JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
                  WHERE i.inhrelid = c.oid AND NOT c.relispartition), '') AS inherits,
@@ -161,12 +162,16 @@ WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped`, oid)
 
 	if rel.Bool("ispart") && rel["parent"] != "" {
 		ps, pn, _ := strings.Cut(rel["parent"], "\x1f")
-		fmt.Fprintf(&b, "CREATE TABLE %s PARTITION OF %s\n    %s", c.D.Qualified(ref),
-			c.D.Qualified(db.ObjectRef{Schema: ps, Name: pn, Type: db.ObjTable}), rel["bound"])
+		body, err := c.partitionBody(ctx, oid)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&b, "CREATE TABLE %s PARTITION OF %s%s\n    %s", c.D.Qualified(ref),
+			c.D.Qualified(db.ObjectRef{Schema: ps, Name: pn, Type: db.ObjTable}), body, rel["bound"])
 		if rel["partkey"] != "" {
 			b.WriteString("\n    PARTITION BY " + rel["partkey"])
 		}
-		b.WriteString(";\n")
+		b.WriteString(c.relOptions(rel["opts"]) + ";\n")
 	} else {
 		var defs []string
 		for _, col := range t.Columns {
@@ -241,24 +246,17 @@ ORDER BY CASE con.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN '
 		if foreign {
 			b.WriteString("\nSERVER " + c.D.Quote(rel["server"]) + c.fdwOptions(rel["ftopts"]))
 		}
-		b.WriteString(";\n")
+		b.WriteString(c.relOptions(rel["opts"]) + ";\n")
 	}
 
-	idx, err := sqlbase.Recs(ctx, c.DB, `
-SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def FROM pg_catalog.pg_index i
-WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con WHERE con.conindid = i.indexrelid AND con.conrelid = i.indrelid)
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits ih WHERE ih.inhrelid = i.indexrelid)
-ORDER BY 1`, oid)
-	if err != nil {
-		return "", MapError(err)
+	if err := c.ownIndexes(ctx, &b, oid); err != nil {
+		return "", err
 	}
-	for _, r := range idx {
-		// indexes of partitioned tables: create them on the partitions too
-		def := strings.Replace(r["def"], " ON ONLY ", " ON ", 1)
-		b.WriteString("\n" + def + ";\n")
+	if err := c.triggersDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
 	}
-	for _, tr := range t.Triggers {
-		b.WriteString("\n" + tr.Definition + ";\n")
+	if err := c.rowSecurityDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
 	}
 	for _, s := range owned {
 		fmt.Fprintf(&b, "\nALTER SEQUENCE %s OWNED BY %s.%s;\n", c.D.Qualified(s.ref), c.D.Qualified(ref), c.D.Quote(s.col))
@@ -279,6 +277,141 @@ ORDER BY 1`, oid)
 	return b.String(), nil
 }
 
+// ownIndexes appends the indexes of a table, without the ones made by its
+// constraints or by the table it is a partition of.
+func (c *Catalog) ownIndexes(ctx context.Context, b *strings.Builder, oid string) error {
+	idx, err := sqlbase.Recs(ctx, c.DB, `
+SELECT pg_catalog.pg_get_indexdef(i.indexrelid) AS def FROM pg_catalog.pg_index i
+WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con WHERE con.conindid = i.indexrelid AND con.conrelid = i.indrelid)
+  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits ih WHERE ih.inhrelid = i.indexrelid)
+ORDER BY 1`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	for _, r := range idx {
+		// indexes of partitioned tables: create them on the partitions too
+		b.WriteString("\n" + strings.Replace(r["def"], " ON ONLY ", " ON ", 1) + ";\n")
+	}
+	return nil
+}
+
+// triggersDDL appends the triggers of a table or view, with their state.
+// The ones cloned from a partitioned parent come with it (tgparentid,
+// PostgreSQL 13+, is read through JSON to do without it on older servers).
+func (c *Catalog) triggersDDL(ctx context.Context, b *strings.Builder, oid string, ref db.ObjectRef) error {
+	trg, err := sqlbase.Recs(ctx, c.DB, `
+SELECT t.tgname AS name, pg_catalog.pg_get_triggerdef(t.oid, true) AS def, t.tgenabled AS enabled
+FROM pg_catalog.pg_trigger t
+WHERE t.tgrelid = $1 AND NOT t.tgisinternal AND COALESCE(to_jsonb(t)->>'tgparentid', '0') = '0' ORDER BY t.tgname`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	for _, r := range trg {
+		b.WriteString("\n" + r["def"] + ";\n")
+		if st := map[string]string{"D": "DISABLE", "R": "ENABLE REPLICA", "A": "ENABLE ALWAYS"}[r["enabled"]]; st != "" {
+			fmt.Fprintf(b, "ALTER TABLE %s %s TRIGGER %s;\n", c.D.Qualified(ref), st, c.D.Quote(r["name"]))
+		}
+	}
+	return nil
+}
+
+// rowSecurityDDL appends the row-level security of a table: without it a
+// recreated table would show every row to everybody.
+func (c *Catalog) rowSecurityDDL(ctx context.Context, b *strings.Builder, oid string, ref db.ObjectRef) error {
+	recs, err := sqlbase.Recs(ctx, c.DB, `
+SELECT c.relrowsecurity AS enabled, c.relforcerowsecurity AS forced, COALESCE(p.polname, '') AS name, p.polcmd AS cmd,
+       p.polpermissive AS permissive, COALESCE(pg_catalog.pg_get_expr(p.polqual, p.polrelid), '') AS qual,
+       COALESCE(pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid), '') AS chk,
+       COALESCE((SELECT string_agg(quote_ident(r.rolname), ', ' ORDER BY r.rolname) FROM pg_catalog.pg_roles r
+                 WHERE r.oid = ANY (p.polroles)), '') AS roles
+FROM pg_catalog.pg_class c LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = c.oid
+WHERE c.oid = $1 ORDER BY p.polname`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	name := c.D.Qualified(ref)
+	for i, r := range recs {
+		if i == 0 && r.Bool("enabled") {
+			fmt.Fprintf(b, "\nALTER TABLE %s ENABLE ROW LEVEL SECURITY;\n", name)
+		}
+		if i == 0 && r.Bool("forced") {
+			fmt.Fprintf(b, "\nALTER TABLE %s FORCE ROW LEVEL SECURITY;\n", name)
+		}
+		if r["name"] == "" {
+			continue
+		}
+		fmt.Fprintf(b, "\nCREATE POLICY %s ON %s", c.D.Quote(r["name"]), name)
+		if !r.Bool("permissive") {
+			b.WriteString(" AS RESTRICTIVE")
+		}
+		if cmd := map[string]string{"r": "SELECT", "a": "INSERT", "w": "UPDATE", "d": "DELETE"}[r["cmd"]]; cmd != "" {
+			b.WriteString(" FOR " + cmd)
+		}
+		if r["roles"] != "" {
+			b.WriteString(" TO " + r["roles"])
+		}
+		if r["qual"] != "" {
+			b.WriteString(" USING (" + r["qual"] + ")")
+		}
+		if r["chk"] != "" {
+			b.WriteString(" WITH CHECK (" + r["chk"] + ")")
+		}
+		b.WriteString(";\n")
+	}
+	return nil
+}
+
+// partitionBody renders what a partition defines by itself: column defaults
+// and NOT NULL other than its parent's, and its own constraints.
+func (c *Catalog) partitionBody(ctx context.Context, oid string) (string, error) {
+	cols, err := sqlbase.Recs(ctx, c.DB, `
+SELECT x.name, x.def, x.def IS DISTINCT FROM x.pdef AS newdef, x.newnotnull FROM (
+  SELECT a.attnum, a.attname AS name, pg_catalog.pg_get_expr(d.adbin, d.adrelid) AS def,
+         pg_catalog.pg_get_expr(pd.adbin, pd.adrelid) AS pdef, a.attnotnull AND NOT pa.attnotnull AS newnotnull
+  FROM pg_catalog.pg_attribute a
+  JOIN pg_catalog.pg_inherits i ON i.inhrelid = a.attrelid
+  JOIN pg_catalog.pg_attribute pa ON pa.attrelid = i.inhparent AND pa.attname = a.attname AND NOT pa.attisdropped
+  LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+  LEFT JOIN pg_catalog.pg_attrdef pd ON pd.adrelid = pa.attrelid AND pd.adnum = pa.attnum
+  WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = '' AND a.attidentity = '') x
+ORDER BY x.attnum`, oid)
+	if err != nil {
+		return "", MapError(err)
+	}
+	cons, err := sqlbase.Recs(ctx, c.DB, `
+SELECT con.conname AS name, pg_catalog.pg_get_constraintdef(con.oid, true) AS def
+FROM pg_catalog.pg_constraint con
+WHERE con.conrelid = $1 AND con.conislocal AND (con.contype = 'c' OR con.contype IN ('p','u','f','x') AND con.coninhcount = 0)
+ORDER BY con.conname`, oid)
+	if err != nil {
+		return "", MapError(err)
+	}
+	var defs []string
+	for _, r := range cols {
+		s := ""
+		if r.Bool("newdef") {
+			def := r["def"]
+			if def == "" {
+				def = "NULL"
+			}
+			s += " DEFAULT " + def
+		}
+		if r.Bool("newnotnull") {
+			s += " NOT NULL"
+		}
+		if s != "" {
+			defs = append(defs, "    "+c.D.Quote(r["name"])+s)
+		}
+	}
+	for _, r := range cons {
+		defs = append(defs, "    CONSTRAINT "+c.D.Quote(r["name"])+" "+r["def"])
+	}
+	if len(defs) == 0 {
+		return "", nil
+	}
+	return " (\n" + strings.Join(defs, ",\n") + "\n)", nil
+}
+
 // partitionsDDL appends the partitions of a partitioned table (recursively).
 func (c *Catalog) partitionsDDL(ctx context.Context, b *strings.Builder, parent string, depth int) error {
 	if depth > 8 {
@@ -287,6 +420,7 @@ func (c *Catalog) partitionsDDL(ctx context.Context, b *strings.Builder, parent 
 	recs, err := sqlbase.Recs(ctx, c.DB, `
 SELECT c.oid AS oid, n.nspname AS schema, c.relname AS name, pg_catalog.pg_get_expr(c.relpartbound, c.oid) AS bound,
        c.relkind AS kind, CASE WHEN c.relkind = 'p' THEN pg_catalog.pg_get_partkeydef(c.oid) ELSE '' END AS partkey,
+       COALESCE(array_to_string(c.reloptions, E'\x1f'), '') AS opts,
        pn.nspname AS pschema, pc.relname AS pname
 FROM pg_catalog.pg_inherits i
 JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -297,13 +431,26 @@ ORDER BY c.relname`, parent)
 		return MapError(err)
 	}
 	for _, r := range recs {
-		fmt.Fprintf(b, "\nCREATE TABLE %s PARTITION OF %s\n    %s",
-			c.D.Qualified(db.ObjectRef{Schema: r["schema"], Name: r["name"], Type: db.ObjTable}),
-			c.D.Qualified(db.ObjectRef{Schema: r["pschema"], Name: r["pname"], Type: db.ObjTable}), r["bound"])
+		body, err := c.partitionBody(ctx, r["oid"])
+		if err != nil {
+			return err
+		}
+		ref := db.ObjectRef{Schema: r["schema"], Name: r["name"], Type: db.ObjTable}
+		fmt.Fprintf(b, "\nCREATE TABLE %s PARTITION OF %s%s\n    %s", c.D.Qualified(ref),
+			c.D.Qualified(db.ObjectRef{Schema: r["pschema"], Name: r["pname"], Type: db.ObjTable}), body, r["bound"])
 		if r["partkey"] != "" {
 			b.WriteString("\n    PARTITION BY " + r["partkey"])
 		}
-		b.WriteString(";\n")
+		b.WriteString(c.relOptions(r["opts"]) + ";\n")
+		if err := c.ownIndexes(ctx, b, r["oid"]); err != nil {
+			return err
+		}
+		if err := c.triggersDDL(ctx, b, r["oid"], ref); err != nil {
+			return err
+		}
+		if err := c.rowSecurityDDL(ctx, b, r["oid"], ref); err != nil {
+			return err
+		}
 		if r["kind"] == "p" {
 			if err := c.partitionsDDL(ctx, b, r["oid"], depth+1); err != nil {
 				return err
@@ -399,6 +546,8 @@ WHERE i.indrelid = $1 ORDER BY ic.relname`, oid)
 		for _, ix := range idx {
 			b.WriteString("\n" + ix["def"] + ";\n")
 		}
+	} else if err := c.triggersDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
 	}
 	kw := map[bool]string{true: "MATERIALIZED VIEW", false: "VIEW"}[mat]
 	if r["comment"] != "" {
