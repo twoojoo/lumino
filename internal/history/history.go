@@ -65,17 +65,11 @@ func Add(connID string, e Entry) error {
 	if err := os.MkdirAll(dir(), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(file(connID), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
 	b, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(append(b, '\n'))
-	return err
+	return prefs.AppendLine(file(connID), b)
 }
 
 // Load returns entries newest first; the file is rewritten when it holds

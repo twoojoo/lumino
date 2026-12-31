@@ -4,9 +4,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/twoojoo/lumino/internal/ai"
+	"github.com/twoojoo/lumino/internal/db"
 	"github.com/twoojoo/lumino/internal/prefs"
 	"github.com/twoojoo/lumino/internal/secrets"
 )
@@ -88,5 +90,62 @@ func TestLoadRegressUnreadableAIConfigNotOverwritten(t *testing.T) {
 	}
 	if err := c.Save(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Two windows of the app share the settings: what one adds or changes is not
+// lost when the other saves its workspace.
+func TestTwoInstancesKeepConnections(t *testing.T) {
+	t.Setenv("LUMINO_CONFIG_DIR", t.TempDir())
+	first := prefs.Load()
+	first.PutConn(db.Config{ID: "a", Name: "a", Driver: "sqlite"})
+	first.PutConn(db.Config{ID: "gone", Name: "gone", Driver: "sqlite"})
+	first.SaveQuery(prefs.SavedQuery{Name: "q0", SQL: "SELECT 0"})
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+	second := prefs.Load()
+	second.PutConn(db.Config{ID: "b", Name: "b", Driver: "sqlite"})
+	second.PutConn(db.Config{ID: "a", Name: "a renamed", Driver: "sqlite"})
+	second.SaveQuery(prefs.SavedQuery{Name: "q1", SQL: "SELECT 1"})
+	if err := second.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	first.RemoveConn("gone")
+	first.RemoveQuery(prefs.SavedQuery{Name: "q0"})
+	first.PutConn(db.Config{ID: "c", Name: "c", Driver: "sqlite"})
+	first.Theme = "ayu-light"
+	for range 2 {
+		if err := first.Save(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := prefs.Load()
+	names := []string{}
+	for _, c := range p.Connections {
+		names = append(names, c.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"a renamed", "b", "c"}) {
+		t.Errorf("connections %q", names)
+	}
+	if len(p.SavedQueries) != 1 || p.SavedQueries[0].Name != "q1" || p.Theme != "ayu-light" {
+		t.Errorf("queries %+v theme %s", p.SavedQueries, p.Theme)
+	}
+	if _, ok := first.Conn("b"); !ok {
+		t.Error("the connection of the other window is not shown")
+	}
+	// a change of both: the last one saved stays
+	second.PutConn(db.Config{ID: "c", Name: "never seen", Driver: "sqlite"})
+	first.PutConn(db.Config{ID: "a", Name: "mine", Driver: "sqlite"})
+	if err := first.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if c, _ := prefs.Load().Conn("a"); c.Name != "mine" {
+		t.Errorf("a = %q: the second window didn't change it again", c.Name)
 	}
 }

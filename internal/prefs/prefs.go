@@ -4,6 +4,7 @@
 package prefs
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,6 +80,10 @@ type Prefs struct {
 	// unreadable: the file exists but couldn't be read (EACCES, EIO…):
 	// saving the defaults would replace it and lose the connections.
 	unreadable bool
+	// base is the connections and saved queries of the file when it was last
+	// read or written, saved its content.
+	base  map[string]string
+	saved []byte
 }
 
 // ErrUnreadable is returned by Save when the settings file could not be
@@ -112,6 +117,7 @@ func Load() *Prefs {
 		p.unreadable = true
 		p.LoadError = fmt.Errorf("cannot read %s (%v): changes won't be saved until it is readable", p.path, err)
 	}
+	p.saved, p.base = b, p.items()
 	if p.Theme != "ayu-light" && p.Theme != "ayu-mirage" {
 		p.Theme = "ayu-dark"
 	}
@@ -125,11 +131,66 @@ func (p *Prefs) Save() error {
 	if p.unreadable {
 		return ErrUnreadable
 	}
+	p.merge()
 	b, err := json.MarshalIndent(p, "", "  ")
 	if err != nil {
 		return err
 	}
-	return WriteFileAtomic(p.path, b)
+	if err := WriteFileAtomic(p.path, b); err != nil {
+		return err
+	}
+	p.saved, p.base = b, p.items()
+	return nil
+}
+
+func connItem(c db.Config) string   { return "conn:" + c.ID }
+func queryItem(q SavedQuery) string { return "query:" + q.ConnID + "\x00" + q.Name }
+
+// items maps the connections and saved queries to their JSON.
+func (p *Prefs) items() map[string]string {
+	m := map[string]string{}
+	for _, c := range p.Connections {
+		b, _ := json.Marshal(c)
+		m[connItem(c)] = string(b)
+	}
+	for _, q := range p.SavedQueries {
+		b, _ := json.Marshal(q)
+		m[queryItem(q)] = string(b)
+	}
+	return m
+}
+
+// merge takes in the connections and saved queries that another window of the
+// app added or changed since the file was read; the ones changed here win.
+// Nothing is removed: a connection may be in use.
+func (p *Prefs) merge() {
+	b, err := os.ReadFile(p.path)
+	if err != nil || bytes.Equal(b, p.saved) {
+		return
+	}
+	var disk Prefs
+	if json.Unmarshal(b, &disk) != nil {
+		return
+	}
+	ours, theirs := p.items(), disk.items()
+	take := func(k string) (add, replace bool) {
+		mine, here := ours[k]
+		base, known := p.base[k]
+		return !here && !known, here && mine == base && theirs[k] != base
+	}
+	for _, c := range disk.Connections {
+		if add, replace := take(connItem(c)); add || replace {
+			p.PutConn(c)
+		}
+	}
+	for _, q := range disk.SavedQueries {
+		if add, replace := take(queryItem(q)); add {
+			p.SavedQueries = append(p.SavedQueries, q)
+		} else if replace {
+			i := slices.IndexFunc(p.SavedQueries, func(x SavedQuery) bool { return queryItem(x) == queryItem(q) })
+			p.SavedQueries[i] = q
+		}
+	}
 }
 
 var prodRx = regexp.MustCompile(`(?i)(^|[^a-z])(prod|production|prd|live)([^a-z]|$)`)
