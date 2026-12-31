@@ -93,10 +93,10 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	mc.Net = "tcp"
 	mc.Addr = net.JoinHostPort(host, strconv.Itoa(port))
 	mc.DBName = cfg.Database
-	mc.ParseTime = true // values are decoded by convert
-	if !given["loc"] {
-		mc.Loc = time.UTC
-	}
+	// dates are decoded by convert: the driver turns the partial ones
+	// ('2020-00-00', which MySQL stores) into another day
+	mc.ParseTime = false
+	mc.Loc = time.UTC // values are wall clocks: never shifted when bound
 	if !given["timeout"] {
 		mc.Timeout = 15 * time.Second
 	}
@@ -156,7 +156,7 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	if flavor == TiDB {
 		caps.ReadOnlyTx = false // accepted but not enforced
 	}
-	dia := NewDialect(info.ID)
+	dia := NewDialect(map[Flavor]string{MySQL: "mysql", MariaDB: "mariadb", TiDB: "tidb"}[flavor])
 	c := &sqlbase.Conn{DB: sdb, Inf: info, Cap: caps, D: dia, Version: name + ver, H: hooks(flavor), InitSQL: cfg.InitSQL}
 	c.Cat = &Catalog{DB: sdb, D: dia, Flavor: flavor}
 	return c, nil
@@ -169,7 +169,7 @@ var dsnParams = func() map[string]string {
 	m := map[string]string{}
 	for _, k := range strings.Fields(`allowCleartextPasswords allowFallbackToPlaintext allowNativePasswords
 		allowOldPasswords charset checkConnLiveness clientFoundRows collation compress connectionAttributes
-		interpolateParams loc maxAllowedPacket readTimeout rejectReadOnly serverPubKey timeTruncate timeout tinyInt1IsBool tls
+		interpolateParams maxAllowedPacket readTimeout rejectReadOnly serverPubKey timeTruncate timeout tinyInt1IsBool tls
 		writeTimeout`) {
 		m[strings.ToLower(k)] = k
 	}
@@ -177,9 +177,10 @@ var dsnParams = func() map[string]string {
 }()
 
 // ignoredParams are driver options the adapter manages itself (parseTime,
-// multiStatements, columnsWithAlias change how results are read) or that
+// loc, multiStatements, columnsWithAlias change how values are read and
+// written) or that
 // are unsafe (allowAllFiles lets the server read any local file).
-var ignoredParams = map[string]bool{"parsetime": true, "multistatements": true, "columnswithalias": true,
+var ignoredParams = map[string]bool{"parsetime": true, "loc": true, "multistatements": true, "columnswithalias": true,
 	"allowallfiles": true, "strict": true}
 
 // dsnConfig builds the driver configuration from connection parameters.
@@ -218,7 +219,7 @@ func dsnConfig(params map[string]string, allowTLS bool) (*mysql.Config, map[stri
 	q := make([]string, 0, len(opts))
 	for k, v := range opts {
 		switch k {
-		case "loc", "connectionAttributes":
+		case "connectionAttributes":
 			v = url.QueryEscape(v) // unescaped by the driver
 		default:
 			// & starts another option; the driver looks for the options
@@ -301,13 +302,6 @@ func hooks(f Flavor) sqlbase.Hooks {
 
 // convert decodes text-protocol values by column kind.
 func convert(col *db.Column, v any) any {
-	if t, ok := v.(time.Time); ok && t.IsZero() {
-		// the driver decodes zero dates ('0000-00-00') as time.Time{}
-		if col.Kind == db.KindDate || col.DBType == "DATE" {
-			return "0000-00-00"
-		}
-		return "0000-00-00 00:00:00"
-	}
 	b, ok := v.([]byte)
 	if !ok {
 		return v
@@ -337,6 +331,8 @@ func convert(col *db.Column, v any) any {
 			return s
 		}
 		return b
+	case db.KindDate, db.KindTimestamp:
+		return dateValue(s)
 	case db.KindTime:
 		return s // TIME can exceed 24h: keep the server text
 	case db.KindVector:
@@ -350,6 +346,21 @@ func convert(col *db.Column, v any) any {
 		return b
 	}
 	return v
+}
+
+// dateValue decodes a DATE, DATETIME or TIMESTAMP. Zero and partial dates
+// ('0000-00-00', '2020-05-00') are no days: they stay text.
+func dateValue(s string) any {
+	if t, err := time.Parse("2006-01-02 15:04:05", s); err == nil { // a fraction is accepted too
+		return t
+	}
+	if t, err := time.Parse("2006-01-02", s); err == nil {
+		return t
+	}
+	if d, frac, ok := strings.Cut(s, "."); ok && strings.Trim(frac, "0") == "" {
+		return d
+	}
+	return s
 }
 
 // bitValue decodes a BIT(n) value (big-endian bytes) as an integer.

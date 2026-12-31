@@ -35,12 +35,15 @@ func TestDSNConfigKeepsValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mc.Collation != "utf8mb4_unicode_ci" || mc.Loc.String() != "Europe/Rome" || mc.ReadTimeout.String() != "30s" ||
+	if mc.Collation != "utf8mb4_unicode_ci" || mc.ReadTimeout.String() != "30s" ||
 		mc.ConnectionAttributes != "app:a/b&c" {
 		t.Errorf("options not applied: %+v", mc)
 	}
 	if mc.AllowAllFiles || given["allowAllFiles"] {
 		t.Error("allowAllFiles not ignored")
+	}
+	if mc.Loc.String() != "UTC" { // times are wall clocks: a zone would shift them when saved
+		t.Error("loc not ignored")
 	}
 	if len(vars) != 1 || vars["init_connect"] != "a/b" {
 		t.Errorf("session variables: %v", vars)
