@@ -146,6 +146,10 @@ func convert(col *db.Column, v any) any {
 		if col != nil && col.DBType == "TEXT" {
 			return strings.TrimRight(x, " ") // CHAR(n) padding; VARCHAR keeps its spaces
 		}
+	case time.Time:
+		if col != nil && col.DBType == "TIME WITH TIMEZONE" {
+			return db.FormatTime(x, db.KindTime) + x.Format(" -07:00")
+		}
 	case firebirdsql.ArrayValue:
 		// array columns: the elements in storage order (multi-dimensional
 		// arrays are flattened by the driver)
