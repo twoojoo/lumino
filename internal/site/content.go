@@ -74,7 +74,7 @@ var homeFAQ = []faq{
 	{"Can I use it safely on production databases?",
 		"Connections can be marked read-only (writes are blocked) or protected: consoles start in manual transaction mode, so changes wait for your commit, and changes that can't be rolled back ask for confirmation, by typing the connection name when they are destructive."},
 	{"Does the AI assistant send my data anywhere?",
-		"Only if you configure it, and only to the provider you choose (a local Ollama model works too). Its database tools are read-only and columns with sensitive names are redacted from samples."},
+		"Only if you configure it, and only to the provider you choose (a local Ollama model works too). Its database tools are read-only and columns with sensitive names are redacted from samples. The text of the open console is sent as it is, unless you detach it."},
 	{"How are updates delivered?",
 		"Lumino checks for new releases daily (you can turn it off), updates itself and installs only releases whose checksums are signed with the Lumino release key. For .deb and .rpm installs the system asks for your password. The install command updates it too."},
 }
