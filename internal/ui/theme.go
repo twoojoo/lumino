@@ -280,6 +280,13 @@ func lbl(gtx C, th *material.Theme, f font.Font, size unit.Sp, c color.NRGBA, s 
 	return l.Layout(gtx, th.Shaper, f, size, s, colorMat(gtx, c))
 }
 
+// note is small dim text on as many lines as it takes.
+func note(gtx C, th *material.Theme, s string) D {
+	l := material.Body2(th, s)
+	l.Color, l.TextSize = pal.TextDim, 11
+	return l.Layout(gtx)
+}
+
 func lblAlign(gtx C, th *material.Theme, f font.Font, size unit.Sp, c color.NRGBA, s string, a text.Alignment) D {
 	gtx.Constraints.Min.Y = 0
 	l := widget.Label{MaxLines: 1, Truncator: "…", Alignment: a, LineHeightScale: 1.05}

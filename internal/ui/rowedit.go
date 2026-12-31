@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
 )
@@ -77,6 +78,13 @@ func (t *TableTab) insertBlocked() string {
 
 var errNotLoaded = errors.New("load the value before editing it")
 
+func (t *TableTab) typedZone() *time.Location { return db.TypedZone(t.cs().language()) }
+
+// parse converts text typed in column c.
+func (t *TableTab) parse(s string, c int) (any, error) {
+	return db.ParseValueIn(s, t.column(c).Kind, t.typedZone())
+}
+
 // setCell writes text in a cell (parsed for its column), or NULL.
 func (t *TableTab) setCell(r, c int, s string, null bool) error {
 	if why := t.cellBlocked(r, c); why != "" {
@@ -89,7 +97,7 @@ func (t *TableTab) setCell(r, c int, s string, null bool) error {
 	if isDeferred(t.data.Value(r, c)) {
 		return errNotLoaded
 	}
-	v, err := db.ParseValue(s, t.column(c).Kind)
+	v, err := t.parse(s, c)
 	if err != nil {
 		return err
 	}
@@ -166,7 +174,7 @@ func (t *TableTab) setColumn(rows []int, c int, text string) bool {
 		return false
 	}
 	name := t.data.rs.cols[c].Name
-	if _, err := db.ParseValue(text, t.column(c).Kind); err != nil {
+	if _, err := t.parse(text, c); err != nil {
 		t.a.flash(name+": "+err.Error()+" (Esc restores the value)", true)
 		return false
 	}
@@ -209,12 +217,12 @@ func (t *TableTab) clipValue(x clipCell, c int) (v any, empty bool, err error) {
 	kind := t.column(c).Kind
 	switch {
 	case x.typed:
-		v, err = db.EditValue(x.value, x.kind, kind)
+		v, err = db.EditValueIn(x.value, x.kind, kind, t.typedZone())
 		return v, false, err
 	case x.text == "" && kind != db.KindText:
 		return nil, true, nil
 	}
-	v, err = db.ParseValue(x.text, kind)
+	v, err = t.parse(x.text, c)
 	return v, x.text == "", err
 }
 
@@ -419,7 +427,7 @@ func (t *TableTab) duplicateRows(rows []int) {
 				if _, special := v.(db.Special); special || !set[i][c] {
 					continue
 				}
-				x, err := db.EditValue(v, cols[c].Kind, t.column(c).Kind)
+				x, err := db.EditValueIn(v, cols[c].Kind, t.column(c).Kind, t.typedZone())
 				if s, ok := v.(string); ok && err != nil {
 					// the text the server gave for this column ("$12.34"): it reads it back
 					x, err = s, nil

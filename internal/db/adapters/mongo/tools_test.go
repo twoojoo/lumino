@@ -16,10 +16,10 @@ func TestTranslateSQL(t *testing.T) {
 	cases := map[string]string{
 		"SELECT * FROM users": `db.users.find({})`,
 		"select name, email from users where age > 30 and status = 'A'":                                                                              `db.users.find({age: {$gt: 30}, status: "A"}, {name: 1, email: 1, _id: 0})`,
-		"SELECT * FROM users WHERE a = 1 OR (b <> 'x' AND c IS NOT NULL) ORDER BY name DESC, _id LIMIT 10 OFFSET 20":                                 `db.users.find({$or: [{a: 1}, {b: {$ne: "x"}, c: {$ne: null}}]}).sort({name: -1, _id: 1}).skip(20).limit(10)`,
-		"SELECT * FROM t WHERE name LIKE 'Ad_%' AND x NOT IN (1, 2) AND d BETWEEN 1 AND 5":                                                           `db.t.find({name: RegExp("^Ad..*$", "s"), x: {$nin: [1, 2]}, d: {$gte: 1, $lte: 5}})`,
+		"SELECT * FROM users WHERE a = 1 OR (b <> 'x' AND c IS NOT NULL) ORDER BY name DESC, _id LIMIT 10 OFFSET 20":                                 `db.users.find({$or: [{a: 1}, {b: {$nin: ["x", null]}, c: {$ne: null}}]}).sort({name: -1, _id: 1}).skip(20).limit(10)`,
+		"SELECT * FROM t WHERE name LIKE 'Ad_%' AND x NOT IN (1, 2) AND d BETWEEN 1 AND 5":                                                           `db.t.find({name: RegExp("^Ad..*$", "s"), x: {$nin: [1, 2, null]}, d: {$gte: 1, $lte: 5}})`,
 		"SELECT * FROM t WHERE a = 1 AND a < 5":                                                                                                      `db.t.find({$and: [{a: 1}, {a: {$lt: 5}}]})`,
-		"SELECT * FROM t WHERE NOT a = 1":                                                                                                            `db.t.find({$nor: [{a: 1}]})`,
+		"SELECT * FROM t WHERE NOT a = 1":                                                                                                            `db.t.find({a: {$nin: [1, null]}})`,
 		"SELECT COUNT(*) FROM orders WHERE status = 'paid'":                                                                                          `db.orders.countDocuments({status: "paid"})`,
 		"SELECT DISTINCT status FROM orders WHERE total > 10":                                                                                        `db.orders.distinct("status", {total: {$gt: 10}})`,
 		"SELECT customer, COUNT(*) AS n, SUM(total) FROM orders WHERE status = 'paid' GROUP BY customer HAVING COUNT(*) > 1 ORDER BY n DESC LIMIT 5": `db.orders.aggregate([{$match: {status: "paid"}}, {$group: {_id: "$customer", n: {$sum: 1}, sum_total: {$sum: "$total"}}}, {$match: {n: {$gt: 1}}}, {$project: {_id: 0, customer: "$_id", n: 1, sum_total: 1}}, {$sort: {n: -1}}, {$limit: NumberLong("5")}])`,

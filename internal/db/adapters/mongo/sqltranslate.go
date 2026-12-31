@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -171,41 +172,43 @@ func (p *sqlParser) values() (bson.A, error) {
 
 // ---- conditions ----
 
-func (p *sqlParser) or(alias map[string]string) (bson.D, error) {
+// Conditions are read with their negation (neg) pushed down to the comparisons:
+// in SQL a comparison with NULL is unknown, negated or not, while $nor and $ne
+// also select the documents where the field is null or missing.
+
+func (p *sqlParser) or(alias map[string]string, neg bool) (bson.D, error) {
+	return p.list("or", neg, func() (bson.D, error) { return p.and(alias, neg) })
+}
+
+func (p *sqlParser) and(alias map[string]string, neg bool) (bson.D, error) {
+	return p.list("and", !neg, func() (bson.D, error) { return p.not(alias, neg) })
+}
+
+// list reads conditions separated by sep, which must all hold or not.
+func (p *sqlParser) list(sep string, all bool, read func() (bson.D, error)) (bson.D, error) {
 	var parts []bson.D
 	for {
-		d, err := p.and(alias)
+		d, err := read()
 		if err != nil {
 			return nil, err
 		}
 		parts = append(parts, d)
-		if !p.eat("or") {
+		if !p.eat(sep) {
 			break
 		}
 	}
-	if len(parts) == 1 {
-		return parts[0], nil
+	if all || len(parts) == 1 {
+		return mergeAnd(parts), nil
 	}
+	return anyOf(parts...), nil
+}
+
+func anyOf(parts ...bson.D) bson.D {
 	a := bson.A{}
 	for _, d := range parts {
 		a = append(a, d)
 	}
-	return bson.D{{Key: "$or", Value: a}}, nil
-}
-
-func (p *sqlParser) and(alias map[string]string) (bson.D, error) {
-	var parts []bson.D
-	for {
-		d, err := p.not(alias)
-		if err != nil {
-			return nil, err
-		}
-		parts = append(parts, d)
-		if !p.eat("and") {
-			break
-		}
-	}
-	return mergeAnd(parts), nil
+	return bson.D{{Key: "$or", Value: a}}
 }
 
 // mergeAnd joins conditions: one document when their fields differ.
@@ -231,15 +234,11 @@ func mergeAnd(parts []bson.D) bson.D {
 	return out
 }
 
-func (p *sqlParser) not(alias map[string]string) (bson.D, error) {
+func (p *sqlParser) not(alias map[string]string, neg bool) (bson.D, error) {
 	if p.eat("not") {
-		d, err := p.not(alias)
-		if err != nil {
-			return nil, err
-		}
-		return bson.D{{Key: "$nor", Value: bson.A{d}}}, nil
+		return p.not(alias, !neg)
 	}
-	return p.cmp(alias)
+	return p.cmp(alias, neg)
 }
 
 // likeRegex converts a LIKE pattern to an anchored regular expression;
@@ -268,9 +267,12 @@ func likeRegex(s string, esc rune) string {
 
 var cmpOps = map[string]string{"=": "", "!=": "$ne", "<>": "$ne", "<": "$lt", "<=": "$lte", ">": "$gt", ">=": "$gte"}
 
-func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
+// notOps are the operators of negated comparisons.
+var notOps = map[string]string{"": "$ne", "$ne": "", "$lt": "$gte", "$lte": "$gt", "$gt": "$lte", "$gte": "$lt"}
+
+func (p *sqlParser) cmp(alias map[string]string, neg bool) (bson.D, error) {
 	if p.eat("(") {
-		d, err := p.or(alias)
+		d, err := p.or(alias, neg)
 		if err != nil {
 			return nil, err
 		}
@@ -298,18 +300,24 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 			return nil, fmt.Errorf("HAVING: %s must be in GROUP BY or in the select list", c)
 		}
 	}
-	neg := p.eat("not")
+	field := func(e ...bson.E) bson.D { return bson.D{{Key: col, Value: bson.D(e)}} }
+	not := p.eat("not")
+	if not {
+		neg = !neg
+	}
 	switch {
 	case p.eat("in"):
 		vals, err := p.values()
 		if err != nil {
 			return nil, err
 		}
-		op := "$in"
-		if neg {
-			op = "$nin"
+		if !neg {
+			return field(bson.E{Key: "$in", Value: vals}), nil
 		}
-		return bson.D{{Key: col, Value: bson.D{{Key: op, Value: vals}}}}, nil
+		if !slices.Contains(vals, nil) {
+			vals = append(vals, nil)
+		}
+		return field(bson.E{Key: "$nin", Value: vals}), nil
 	case p.eat("like"):
 		v, err := p.value()
 		s, ok := v.(string)
@@ -331,7 +339,7 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 		// s: % and _ match line breaks too
 		re := bson.Regex{Pattern: likeRegex(s, esc), Options: "s"}
 		if neg {
-			return bson.D{{Key: col, Value: bson.D{{Key: "$not", Value: re}}}}, nil
+			return field(bson.E{Key: "$not", Value: re}, bson.E{Key: "$ne", Value: nil}), nil
 		}
 		return bson.D{{Key: col, Value: re}}, nil
 	case p.eat("between"):
@@ -346,20 +354,19 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 		if err != nil {
 			return nil, err
 		}
-		d := bson.D{{Key: col, Value: bson.D{{Key: "$gte", Value: lo}, {Key: "$lte", Value: hi}}}}
 		if neg {
-			return bson.D{{Key: "$nor", Value: bson.A{d}}}, nil
+			return anyOf(field(bson.E{Key: "$lt", Value: lo}), field(bson.E{Key: "$gt", Value: hi})), nil
 		}
-		return d, nil
-	case neg:
+		return field(bson.E{Key: "$gte", Value: lo}, bson.E{Key: "$lte", Value: hi}), nil
+	case not:
 		return nil, p.fail("expected IN, LIKE or BETWEEN after NOT")
 	case p.eat("is"):
-		isNot := p.eat("not")
+		isNot := p.eat("not") != neg
 		if err := p.expect("null"); err != nil {
 			return nil, err
 		}
 		if isNot {
-			return bson.D{{Key: col, Value: bson.D{{Key: "$ne", Value: nil}}}}, nil
+			return field(bson.E{Key: "$ne", Value: nil}), nil
 		}
 		return bson.D{{Key: col, Value: nil}}, nil
 	}
@@ -372,10 +379,16 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 	if err != nil {
 		return nil, err
 	}
-	if op == "" {
-		return bson.D{{Key: col, Value: v}}, nil
+	if neg {
+		op = notOps[op]
 	}
-	return bson.D{{Key: col, Value: bson.D{{Key: op, Value: v}}}}, nil
+	switch {
+	case op == "":
+		return bson.D{{Key: col, Value: v}}, nil
+	case op == "$ne" && v != nil:
+		return field(bson.E{Key: "$nin", Value: bson.A{v, nil}}), nil
+	}
+	return field(bson.E{Key: op, Value: v}), nil
 }
 
 // ---- select list ----
@@ -510,7 +523,7 @@ func (p *sqlParser) where() (bson.D, error) {
 	if !p.eat("where") {
 		return bson.D{}, nil
 	}
-	return p.or(nil)
+	return p.or(nil, false)
 }
 
 func (p *sqlParser) selectStmt() (string, error) {
@@ -606,7 +619,7 @@ func (p *sqlParser) selectStmt() (string, error) {
 	}
 	var having bson.D
 	if p.eat("having") {
-		h, err := p.or(grouped)
+		h, err := p.or(grouped, false)
 		if err != nil {
 			return "", err
 		}

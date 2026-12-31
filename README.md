@@ -148,7 +148,7 @@ connect with a database user that can only read.
 **Does the AI assistant send my data anywhere?**
 Only if you configure it, to the provider you choose (a local Ollama model works too). Its database
 tools are read-only (on SQL Server it proposes queries but doesn't run them) and columns with sensitive
-names are redacted from samples.
+names are redacted from samples. The text of the open console is sent as it is, unless you detach it.
 
 ## Development
 

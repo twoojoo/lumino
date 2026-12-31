@@ -181,7 +181,10 @@ func ServerAssigned(c TableColumn) bool { return Computed(c) || c.AutoIncr }
 
 // EditValue converts a fetched value (of kind from) to the value an edit
 // writes in a column of kind to, as if its text had been typed there.
-func EditValue(v any, from, to Kind) (any, error) {
+func EditValue(v any, from, to Kind) (any, error) { return EditValueIn(v, from, to, time.UTC) }
+
+// EditValueIn is EditValue with the zone of ParseValueIn.
+func EditValueIn(v any, from, to Kind, loc *time.Location) (any, error) {
 	switch v.(type) {
 	case nil:
 		return nil, nil
@@ -205,5 +208,5 @@ func EditValue(v any, from, to Kind) (any, error) {
 			}
 		}
 	}
-	return ParseValue(FormatValue(v, from), to)
+	return ParseValueIn(FormatValue(v, from), to, loc)
 }

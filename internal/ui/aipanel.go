@@ -435,7 +435,7 @@ func (p *AIPanel) layoutEmpty(gtx C) D {
 				return lbl(gtx, th, fontSans, 15, pal.TextBright, "Ask about your data")
 			}),
 			layout.Rigid(func(gtx C) D {
-				l := material.Body2(th, "The assistant reads the schema, DDL and sample rows of the current connection and can run read-only queries. It never changes anything: SQL is proposed for you to insert and run. Sensitive columns and credentials are redacted.")
+				l := material.Body2(th, "The assistant reads the schema, DDL and sample rows of the current connection and can run read-only queries. It never changes anything: SQL is proposed for you to insert and run. Sensitive columns and credentials in what it reads are redacted.")
 				l.Color = pal.TextDim
 				return layout.Inset{Top: 6, Bottom: 16}.Layout(gtx, l.Layout)
 			}),
@@ -657,6 +657,9 @@ func (p *AIPanel) layoutProposal(gtx C, it *chatItem) D {
 	})
 }
 
+// attachNote: unlike what the tools read, the console is not redacted.
+const attachNote = "Sent as it is with the last error: check it for passwords and personal data. Click to detach."
+
 func (p *AIPanel) layoutInput(gtx C) D {
 	th := p.app.th
 	return inset(10).Layout(gtx, func(gtx C) D {
@@ -666,18 +669,30 @@ func (p *AIPanel) layoutInput(gtx C) D {
 					return D{}
 				}
 				return layout.Inset{Bottom: 6}.Layout(gtx, func(gtx C) D {
-					return p.detachBtn.Layout(gtx, func(gtx C) D {
-						c, txt := pal.Text, "console SQL attached"
-						bgc := withAlpha(pal.Accent, 0x26)
-						if !p.attach {
-							c, bgc, txt = pal.TextDim, pal.Panel, "console SQL not attached"
-						}
-						return rbg(gtx, bgc, 6, func(gtx C) D {
-							return insetHV(8, 3).Layout(gtx, func(gtx C) D {
-								return iconText(gtx, th, icConsole, 11, c, txt)
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx C) D {
+							return p.detachBtn.Layout(gtx, func(gtx C) D {
+								c, txt := pal.Text, "console SQL attached"
+								bgc := withAlpha(pal.Accent, 0x26)
+								if !p.attach {
+									c, bgc, txt = pal.TextDim, pal.Panel, "console SQL not attached"
+								}
+								return rbg(gtx, bgc, 6, func(gtx C) D {
+									return insetHV(8, 3).Layout(gtx, func(gtx C) D {
+										return iconText(gtx, th, icConsole, 11, c, txt)
+									})
+								})
 							})
-						})
-					})
+						}),
+						layout.Rigid(func(gtx C) D {
+							if !p.attach {
+								return D{}
+							}
+							return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
+								return note(gtx, th, attachNote)
+							})
+						}),
+					)
 				})
 			}),
 			layout.Rigid(func(gtx C) D {
@@ -1037,7 +1052,7 @@ func (s *AISettings) Layout(gtx C) D {
 							return toggle(gtx, th, &s.ctxBtn, "Enable the assistant for "+a.connState(s.connID).name(), s.ctxOn)
 						}),
 						layout.Rigid(func(gtx C) D {
-							return toggle(gtx, th, &s.qBtn, "Let the assistant run read-only queries (never on protected connections or SQL Server)", s.queriesOn)
+							return toggle(gtx, th, &s.qBtn, "Let the assistant run read-only queries (never on SQL Server or on protected connections that allow writes)", s.queriesOn)
 						}),
 					)
 				}),
@@ -1055,7 +1070,7 @@ func (s *AISettings) Layout(gtx C) D {
 						layout.Flexed(1, func(gtx C) D {
 							gtx.Constraints.Min.Y = gtx.Dp(28)
 							return layout.W.Layout(gtx, func(gtx C) D {
-								return lbl(gtx, th, fontSans, 11, pal.TextDim, "Data sent: resource summaries, events, logs (credentials redacted). Never secret values.")
+								return note(gtx, th, "Data sent: your messages, table structure, sample rows and query results (columns with sensitive names redacted). An attached console is sent as it is.")
 							})
 						}),
 						layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &s.cancelBtn, nil, "Cancel", pal.Text, pal.Hover) }),
