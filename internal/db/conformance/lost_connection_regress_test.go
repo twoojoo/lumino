@@ -62,11 +62,13 @@ func lostInTransaction(t *testing.T, conn db.Conn, pid, kill string) {
 }
 
 func TestPostgresRegressLostInTransaction(t *testing.T) {
+	needs(t, "127.0.0.1:55432")
 	conn := ping(t, dbtest.Targets()["postgres"].Config, db.OpenOptions{})
 	lostInTransaction(t, conn, "SELECT pg_backend_pid()", "SELECT pg_terminate_backend(%s)")
 }
 
 func TestMySQLRegressLostInTransaction(t *testing.T) {
+	needs(t, "127.0.0.1:55306")
 	conn := ping(t, dbtest.Targets()["mysql"].Config, db.OpenOptions{})
 	lostInTransaction(t, conn, "SELECT CONNECTION_ID()", "KILL %s")
 }

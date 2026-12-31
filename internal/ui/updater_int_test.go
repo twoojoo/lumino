@@ -90,6 +90,9 @@ func TestRestartAfterUpdate(t *testing.T) {
 // A dialog that comes back when a statement ends doesn't replace the one
 // opened meanwhile.
 func TestUsersDialogWaitsItsTurn(t *testing.T) {
+	if !dbtest.Reachable("127.0.0.1:55017") {
+		t.Skip("database not running (make db-up)")
+	}
 	tg := dbtest.Targets()["mongo"]
 	cfg := tg.Config
 	cfg.ID, cfg.Name, cfg.SavePassword = "mongo-users", "mongo users", true

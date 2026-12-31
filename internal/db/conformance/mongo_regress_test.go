@@ -21,6 +21,7 @@ const (
 )
 
 func TestMongoRegress(t *testing.T) {
+	needs(t, "127.0.0.1:55017")
 	ctx := context.Background()
 	cfg := dbtest.Targets()["mongo"].Config
 	cfg.Database = mongoRegressDB

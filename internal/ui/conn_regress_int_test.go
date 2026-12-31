@@ -33,6 +33,9 @@ func quick(t *testing.T, unlock func(), what string, f func()) {
 
 // A locked keyring waits for the user: the interface must go on meanwhile.
 func TestLockedKeyringDoesNotBlockUI(t *testing.T) {
+	if !dbtest.Reachable("127.0.0.1:55432") {
+		t.Skip("database not running (make db-up)")
+	}
 	tg := dbtest.Targets()["postgres"]
 	cfg := tg.Config
 	cfg.ID, cfg.Name, cfg.SavePassword = "kr-pg", "keyring pg", true
@@ -179,6 +182,9 @@ func TestRestoreActiveTab(t *testing.T) {
 // Enter in the pipeline of a change stream restarts it: the end of the old
 // stream must not stop the new one.
 func TestWatchRestart(t *testing.T) {
+	if !dbtest.Reachable("127.0.0.1:55017") {
+		t.Skip("database not running (make db-up)")
+	}
 	tg := dbtest.Targets()["mongo"]
 	tg.Schema = "lumino_watch_regress"
 	cfg := tg.Config

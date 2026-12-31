@@ -31,6 +31,7 @@ func mysqlHuntSchema(t *testing.T, s db.Session, name string) {
 
 // Partial dates ('2020-00-15') were shown as another day (2019-12-15).
 func TestMySQLRegressPartialDates(t *testing.T) {
+	needs(t, "127.0.0.1:55306")
 	_, s := mysqlHuntConn(t, "mysql", nil)
 	mysqlHuntSchema(t, s, "myh_dates")
 	mysqlExec(t, s, "SET SESSION sql_mode = ''")
@@ -61,6 +62,7 @@ func TestMySQLRegressPartialDates(t *testing.T) {
 
 // With a "loc" parameter an edited time was saved some hours off.
 func TestMySQLRegressLocParam(t *testing.T) {
+	needs(t, "127.0.0.1:55306")
 	conn, s := mysqlHuntConn(t, "mysql", map[string]string{"loc": "Asia/Tokyo"})
 	mysqlHuntSchema(t, s, "myh_loc")
 	mysqlExec(t, s, "CREATE TABLE myh_loc.t (id INT PRIMARY KEY, d DATETIME)")
@@ -81,6 +83,7 @@ func TestMySQLRegressLocParam(t *testing.T) {
 // Foreign keys to tables whose name has a backtick kept no schema, a "$" in
 // the schema name was expanded away and comments were rewritten.
 func TestMySQLCatalogRegressReferences(t *testing.T) {
+	needs(t, "127.0.0.1:55306")
 	conn, s := mysqlHuntConn(t, "mysql", nil)
 	const sch = "myh$prod_a"
 	mysqlHuntSchema(t, s, sch)
@@ -111,6 +114,7 @@ func TestMySQLCatalogRegressReferences(t *testing.T) {
 // Every geometry type is binary, as it is in results: a duplicated row
 // carries the value over.
 func TestMySQLRegressGeometryKinds(t *testing.T) {
+	needs(t, "127.0.0.1:55306")
 	conn, s := mysqlHuntConn(t, "mysql", nil)
 	mysqlHuntSchema(t, s, "myh_geo")
 	mysqlExec(t, s, "CREATE TABLE myh_geo.t (id INT PRIMARY KEY, a MULTIPOINT, b MULTILINESTRING, c MULTIPOLYGON, d GEOMETRYCOLLECTION)")
