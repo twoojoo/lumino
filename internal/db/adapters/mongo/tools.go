@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -377,7 +378,7 @@ func suggestIndexes(ref db.ObjectRef, find bson.D, rep *db.ExplainReport, specs 
 	keys := bson.D{}
 	seen := map[string]bool{}
 	addKey := func(k string, dir int32) {
-		if !seen[k] {
+		if !seen[k] && !strings.HasPrefix(k, "$") { // $natural is no field
 			seen[k] = true
 			keys = append(keys, bson.E{Key: k, Value: dir})
 		}
@@ -385,10 +386,15 @@ func suggestIndexes(ref db.ObjectRef, find bson.D, rep *db.ExplainReport, specs 
 	for _, k := range eq {
 		addKey(k, 1)
 	}
+	nEq := len(keys)
 	if s, ok := fieldOr(find, "sort").(bson.D); ok {
 		for _, e := range s {
+			n, ok := toFloat(e.Value)
+			if !ok {
+				continue // {$meta: "textScore"}
+			}
 			dir := int32(1)
-			if n, _ := toFloat(e.Value); n < 0 {
+			if n < 0 {
 				dir = -1
 			}
 			addKey(e.Key, dir)
@@ -401,9 +407,19 @@ func suggestIndexes(ref db.ObjectRef, find bson.D, rep *db.ExplainReport, specs 
 		return nil
 	}
 	// an existing index starting with these keys already serves the query
+	// (the equality fields in any order)
 	want := shellLit(keys)
 	for _, sp := range specs {
-		if k, ok := fieldOr(sp, "key").(bson.D); ok && len(k) >= len(keys) && shellLit(k[:len(keys)]) == want {
+		k, ok := fieldOr(sp, "key").(bson.D)
+		if !ok || len(k) < len(keys) || shellLit(k[nEq:len(keys)]) != shellLit(keys[nEq:]) {
+			continue
+		}
+		same := true
+		for _, e := range keys[:nEq] {
+			_, has := field(k[:nEq], e.Key)
+			same = same && has
+		}
+		if same {
 			return nil
 		}
 	}
@@ -595,10 +611,14 @@ const (
 // that of the documents inserted.
 func (c *conn) Import(ctx context.Context, ref db.ObjectRef, r io.Reader, o db.ImportOptions, progress func(int64)) (int64, error) {
 	coll := c.cl.Database(c.dbOf(ref)).Collection(ref.Name)
-	if o.Drop {
-		if err := coll.Drop(ctx); err != nil {
-			return 0, mapError(err)
+	// the collection is dropped once the file proved readable: with the
+	// first documents to insert, or at the end of an empty one
+	drop := func() error {
+		if !o.Drop {
+			return nil
 		}
+		o.Drop = false
+		return mapError(coll.Drop(ctx))
 	}
 	stop := make(chan struct{})
 	type job struct {
@@ -644,6 +664,9 @@ func (c *conn) Import(ctx context.Context, ref db.ObjectRef, r io.Reader, o db.I
 	var read int64
 	var batch []any
 	send := func() error {
+		if err := drop(); err != nil {
+			return err
+		}
 		if len(batch) == 0 {
 			return nil
 		}
@@ -694,6 +717,9 @@ var errImportStopped = errors.New("import stopped")
 // (Extended JSON, relaxed or canonical).
 func readJSON(r io.Reader, emit func(bson.D) error) error {
 	br := bufio.NewReaderSize(r, 1<<20)
+	if b, _ := br.Peek(3); string(b) == "\ufeff" {
+		br.Discard(3)
+	}
 	for {
 		b, err := br.Peek(1)
 		if err != nil {
@@ -729,6 +755,12 @@ func readJSON(r io.Reader, emit func(bson.D) error) error {
 				return err
 			}
 		}
+		if _, err := dec.Token(); err != nil { // the closing bracket
+			return fmt.Errorf("end of the array: %w", err)
+		}
+		if _, err := dec.Token(); err != io.EOF {
+			return errors.New("there is more text after the array of documents")
+		}
 		return nil
 	}
 	for i := 1; ; i++ {
@@ -744,14 +776,26 @@ func readJSON(r io.Reader, emit func(bson.D) error) error {
 	}
 }
 
+// csvNumber are the texts imported as numbers: codes with leading zeros
+// and phone numbers are not ones (they would come back different), nor
+// are names like Nan.
+var csvNumber = regexp.MustCompile(`^-?(0|[1-9][0-9]*)?(\.[0-9]*)?([eE][+-]?[0-9]+)?$`)
+
 // csvValue types a CSV field (numbers, booleans, ISO dates).
 func csvValue(s string) any {
+	if !csvNumber.MatchString(s) {
+		return csvText(s)
+	}
 	if n, err := strconv.ParseInt(s, 10, 64); err == nil {
 		return intValue(n)
 	}
-	if f, err := strconv.ParseFloat(s, 64); err == nil && !strings.ContainsAny(s, "xX") {
+	if f, err := strconv.ParseFloat(s, 64); err == nil && strings.ContainsAny(s, ".eE") {
 		return f
 	}
+	return s // too big for an integer: a double would lose digits
+}
+
+func csvText(s string) any {
 	switch s {
 	case "true":
 		return true
@@ -794,6 +838,9 @@ func readCSV(r io.Reader, typed bool, emit func(bson.D) error) error {
 		}
 		d := bson.D{}
 		for i, v := range rec {
+			if i >= len(head) && v != "" {
+				return fmt.Errorf("line %d: %d values for %d columns", line, len(rec), len(head))
+			}
 			if i >= len(head) || head[i] == "" {
 				continue
 			}

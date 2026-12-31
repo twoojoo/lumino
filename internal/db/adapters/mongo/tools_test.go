@@ -17,7 +17,7 @@ func TestTranslateSQL(t *testing.T) {
 		"SELECT * FROM users": `db.users.find({})`,
 		"select name, email from users where age > 30 and status = 'A'":                                                                              `db.users.find({age: {$gt: 30}, status: "A"}, {name: 1, email: 1, _id: 0})`,
 		"SELECT * FROM users WHERE a = 1 OR (b <> 'x' AND c IS NOT NULL) ORDER BY name DESC, _id LIMIT 10 OFFSET 20":                                 `db.users.find({$or: [{a: 1}, {b: {$ne: "x"}, c: {$ne: null}}]}).sort({name: -1, _id: 1}).skip(20).limit(10)`,
-		"SELECT * FROM t WHERE name LIKE 'Ad_%' AND x NOT IN (1, 2) AND d BETWEEN 1 AND 5":                                                           `db.t.find({name: RegExp("^Ad..*$", ""), x: {$nin: [1, 2]}, d: {$gte: 1, $lte: 5}})`,
+		"SELECT * FROM t WHERE name LIKE 'Ad_%' AND x NOT IN (1, 2) AND d BETWEEN 1 AND 5":                                                           `db.t.find({name: RegExp("^Ad..*$", "s"), x: {$nin: [1, 2]}, d: {$gte: 1, $lte: 5}})`,
 		"SELECT * FROM t WHERE a = 1 AND a < 5":                                                                                                      `db.t.find({$and: [{a: 1}, {a: {$lt: 5}}]})`,
 		"SELECT * FROM t WHERE NOT a = 1":                                                                                                            `db.t.find({$nor: [{a: 1}]})`,
 		"SELECT COUNT(*) FROM orders WHERE status = 'paid'":                                                                                          `db.orders.countDocuments({status: "paid"})`,

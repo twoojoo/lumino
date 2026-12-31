@@ -90,6 +90,13 @@ func onlyFiltering(spec bson.D) bool {
 	return true
 }
 
+// servesAll reports whether an index holds every document in the default
+// order (unique at most): the others don't serve every query on their
+// keys.
+func servesAll(spec bson.D) bool {
+	return optionsKey(optionsOf(spec, "unique")) == ""
+}
+
 // prefixOf reports whether keys a are a strict prefix of keys b (same
 // fields and directions).
 func prefixOf(a, b bson.D) bool {
@@ -121,6 +128,9 @@ func indexIssues(us []db.IndexUsage, specs map[string]bson.D) {
 			if o.Name == u.Name || o.Name == "_id_" {
 				continue
 			}
+			if o.Hidden || fieldOr(specs[o.Name], "hidden") == true {
+				continue // the planner doesn't use it
+			}
 			ospec := specs[o.Name]
 			okeys, _ := fieldOr(ospec, "key").(bson.D)
 			sameKeys := shellLit(okeys) == shellLit(keys)
@@ -129,7 +139,7 @@ func indexIssues(us []db.IndexUsage, specs map[string]bson.D) {
 				u.Issue = "duplicate of " + o.Name
 			case u.Issue == "" && sameKeys && optionsKey(ospec) == "" && onlyFiltering(spec):
 				u.Issue = "same keys as " + o.Name + ", which covers every document"
-			case u.Issue == "" && !special && prefixOf(keys, okeys):
+			case u.Issue == "" && !special && servesAll(ospec) && prefixOf(keys, okeys):
 				u.Issue = "prefix of " + o.Name + " (which serves the same queries)"
 			}
 		}

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -241,19 +242,25 @@ func (p *sqlParser) not(alias map[string]string) (bson.D, error) {
 	return p.cmp(alias)
 }
 
-// likeRegex converts a LIKE pattern to an anchored regular expression.
-func likeRegex(s string) string {
+// likeRegex converts a LIKE pattern to an anchored regular expression;
+// the character after esc is taken as it is (0 = no escape).
+func likeRegex(s string, esc rune) string {
 	var b strings.Builder
 	b.WriteString("^")
+	escaped := false
 	for _, r := range s {
-		switch r {
-		case '%':
+		switch {
+		case !escaped && esc != 0 && r == esc:
+			escaped = true
+			continue
+		case !escaped && r == '%':
 			b.WriteString(".*")
-		case '_':
+		case !escaped && r == '_':
 			b.WriteString(".")
 		default:
 			b.WriteString(regexp.QuoteMeta(string(r)))
 		}
+		escaped = false
 	}
 	b.WriteString("$")
 	return b.String()
@@ -287,6 +294,8 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 		col = c
 		if a, ok := alias[strings.ToLower(c)]; ok {
 			col = a
+		} else if alias != nil {
+			return nil, fmt.Errorf("HAVING: %s must be in GROUP BY or in the select list", c)
 		}
 	}
 	neg := p.eat("not")
@@ -307,7 +316,20 @@ func (p *sqlParser) cmp(alias map[string]string) (bson.D, error) {
 		if err != nil || !ok {
 			return nil, p.fail("LIKE needs a string")
 		}
-		re := bson.Regex{Pattern: likeRegex(s)}
+		esc := '\\'
+		if p.eat("escape") {
+			v, err := p.value()
+			e, ok := v.(string)
+			if err != nil || !ok || utf8.RuneCountInString(e) > 1 {
+				return nil, p.fail("ESCAPE needs a character")
+			}
+			esc = 0
+			if e != "" {
+				esc, _ = utf8.DecodeRuneInString(e)
+			}
+		}
+		// s: % and _ match line breaks too
+		re := bson.Regex{Pattern: likeRegex(s, esc), Options: "s"}
 		if neg {
 			return bson.D{{Key: col, Value: bson.D{{Key: "$not", Value: re}}}}, nil
 		}
@@ -378,8 +400,9 @@ func (a sqlAgg) accumulator() (any, error) {
 		if a.col == "" {
 			return bson.D{{Key: "$sum", Value: int32(1)}}, nil
 		}
+		// $gt: a missing field is not equal to null, and lower
 		return bson.D{{Key: "$sum", Value: bson.D{{Key: "$cond", Value: bson.A{
-			bson.D{{Key: "$ne", Value: bson.A{"$" + a.col, nil}}}, int32(1), int32(0)}}}}}, nil
+			bson.D{{Key: "$gt", Value: bson.A{"$" + a.col, nil}}}, int32(1), int32(0)}}}}}, nil
 	case "sum", "avg", "min", "max":
 		if a.col == "" {
 			return nil, fmt.Errorf("%s(*) is not valid", strings.ToUpper(a.fn))
@@ -552,18 +575,38 @@ func (p *sqlParser) selectStmt() (string, error) {
 			}
 		}
 	}
-	aliases := map[string]string{}
+	// $group puts the grouping fields in _id
+	inGroup := func(c string) (string, bool) {
+		for _, g := range group {
+			if g == c {
+				if len(group) == 1 {
+					return "_id", true
+				}
+				return "_id." + strings.ReplaceAll(c, ".", "_"), true
+			}
+		}
+		return "", false
+	}
+	// names of the grouped documents (HAVING) and of the result (ORDER BY)
+	grouped, result := map[string]string{}, map[string]string{}
+	for _, g := range group {
+		grouped[strings.ToLower(g)], _ = inGroup(g)
+	}
 	for _, it := range items {
+		at := it.name()
 		if it.agg != nil {
-			aliases[it.agg.key()] = it.name()
+			grouped[it.agg.key()], result[it.agg.key()] = at, at
+		} else {
+			at, _ = inGroup(it.col)
+			result[strings.ToLower(it.col)] = it.name()
 		}
 		if it.alias != "" {
-			aliases[strings.ToLower(it.alias)] = it.name()
+			grouped[strings.ToLower(it.alias)], result[strings.ToLower(it.alias)] = at, it.name()
 		}
 	}
 	var having bson.D
 	if p.eat("having") {
-		h, err := p.or(aliases)
+		h, err := p.or(grouped)
 		if err != nil {
 			return "", err
 		}
@@ -572,12 +615,13 @@ func (p *sqlParser) selectStmt() (string, error) {
 	var sortKeys bson.D
 	if p.eat("order", "by") {
 		for {
-			c, err := p.ident()
-			if err != nil {
+			var c string
+			if agg, ok, err := p.aggregate(); err != nil {
 				return "", err
-			}
-			if a, ok := aliases[strings.ToLower(c)]; ok {
-				c = a
+			} else if ok {
+				c = agg.key()
+			} else if c, err = p.ident(); err != nil {
+				return "", err
 			}
 			dir := int32(1)
 			if p.eat("desc") {
@@ -622,10 +666,40 @@ func (p *sqlParser) selectStmt() (string, error) {
 		}
 		break
 	}
+	if limit == 0 {
+		return "", errors.New("LIMIT 0 returns nothing (and limit(0) everything)")
+	}
 	coll := collExpr(ref)
 	hasAgg := false
 	for _, it := range items {
 		hasAgg = hasAgg || it.agg != nil
+	}
+	if distinct {
+		if hasAgg || len(group) > 0 {
+			return "", errors.New("SELECT DISTINCT with GROUP BY or aggregates is not supported")
+		}
+		if !star && len(items) == 1 && having == nil && (len(sortKeys) > 0 || skip > 0 || limit >= 0) {
+			// distinct() has no order nor limit
+			group, distinct = []string{items[0].col}, false
+		}
+	}
+	for i, k := range sortKeys {
+		name, ok := result[strings.ToLower(k.Key)]
+		switch {
+		case hasAgg || len(group) > 0:
+			if !ok {
+				return "", fmt.Errorf("ORDER BY: %s must be in the select list", k.Key)
+			}
+			sortKeys[i].Key = name
+		case strings.Contains(k.Key, "("):
+			return "", fmt.Errorf("ORDER BY: %s needs GROUP BY", k.Key)
+		default:
+			for _, it := range items {
+				if strings.EqualFold(it.alias, k.Key) {
+					sortKeys[i].Key = it.col // find sorts before the projection
+				}
+			}
+		}
 	}
 	if !hasAgg && len(group) == 0 {
 		if having != nil {
@@ -642,8 +716,12 @@ func (p *sqlParser) selectStmt() (string, error) {
 			proj := bson.D{}
 			idWanted := false
 			for _, it := range items {
-				proj = append(proj, bson.E{Key: it.col, Value: int32(1)})
-				idWanted = idWanted || it.col == "_id"
+				var from any = int32(1)
+				if it.name() != it.col {
+					from = "$" + it.col
+				}
+				proj = append(proj, bson.E{Key: it.name(), Value: from})
+				idWanted = idWanted || it.name() == "_id"
 			}
 			if !idWanted {
 				proj = append(proj, bson.E{Key: "_id", Value: int32(0)})
@@ -689,17 +767,6 @@ func (p *sqlParser) selectStmt() (string, error) {
 	}
 	grp := bson.D{{Key: "_id", Value: id}}
 	proj := bson.D{{Key: "_id", Value: int32(0)}}
-	inGroup := func(c string) (string, bool) {
-		for _, g := range group {
-			if g == c {
-				if len(group) == 1 {
-					return "$_id", true
-				}
-				return "$_id." + strings.ReplaceAll(c, ".", "_"), true
-			}
-		}
-		return "", false
-	}
 	for _, it := range items {
 		if it.agg != nil {
 			acc, err := it.agg.accumulator()
@@ -714,7 +781,10 @@ func (p *sqlParser) selectStmt() (string, error) {
 		if !ok {
 			return "", fmt.Errorf("%s must be in GROUP BY or inside an aggregate", it.col)
 		}
-		proj = append(proj, bson.E{Key: it.name(), Value: ref})
+		proj = append(proj, bson.E{Key: it.name(), Value: "$" + ref})
+	}
+	if _, has := field(proj[1:], "_id"); has {
+		proj = proj[1:] // selected, not left out
 	}
 	pipe = append(pipe, bson.D{{Key: "$group", Value: grp}})
 	if having != nil {
