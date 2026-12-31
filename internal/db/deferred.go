@@ -134,11 +134,10 @@ func (b *DeferredBrowse) Wrap(res Result) (Result, error) {
 	if len(cols) != len(b.cols)+len(b.big) {
 		return nil, fmt.Errorf("%d columns instead of %d", len(cols), len(b.cols)+len(b.big))
 	}
-	r := &deferredResult{Result: res, b: b, cols: append([]Column(nil), cols[:len(b.cols)]...), text: map[int]bool{}}
+	r := &deferredResult{Result: res, b: b, cols: append([]Column(nil), cols[:len(b.cols)]...)}
 	for _, i := range b.big {
 		c, tc := &r.cols[i], b.cols[i]
 		untyped := b.untyped && tc.Kind != KindOther
-		r.text[i] = untyped && (tc.Kind == KindText || tc.Kind == KindJSON)
 		if untyped || c.Kind == KindOther {
 			c.Kind = tc.Kind
 		}
@@ -154,7 +153,6 @@ type deferredResult struct {
 	Result
 	b    *DeferredBrowse
 	cols []Column
-	text map[int]bool // text columns of untyped expressions
 }
 
 func (r *deferredResult) Columns() []Column { return r.cols }
@@ -168,8 +166,6 @@ func (r *deferredResult) Fetch(ctx context.Context, n int) ([]Row, bool, error) 
 				// decimal text on Oracle
 				f, _ := strconv.ParseFloat(FormatValue(s, KindInt), 64)
 				row[i] = Deferred{Size: int64(f)}
-			} else if v, ok := row[i].([]byte); ok && r.text[i] {
-				row[i] = string(v)
 			}
 		}
 		rows[k] = row[:nc:nc]
