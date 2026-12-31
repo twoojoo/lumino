@@ -223,7 +223,7 @@ func TestUITabCloseAndMenu(t *testing.T) {
 	}
 	first := confirm()
 	h.shot("51-save-prompt")
-	first.onAlt() // don't save the first
+	first.onAlt()     // don't save the first
 	confirm().onAlt() // nor the second
 	h.settle(50 * time.Millisecond)
 	if len(a.tabs) != 0 {

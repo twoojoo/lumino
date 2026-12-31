@@ -684,12 +684,23 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 				}
 				last := i == len(stmts)-1
 				rs := &resultSet{sql: st.Text, stmtStart: st.Start, bufVer: bufVer, sortCol: -1, affected: -1, started: time.Now(), gen: gen}
+				var beginErr error
+				if manual && i > 0 && !s.TxActive() && lang.Classify(st.Text) != db.StmtTx {
+					// the statement before ended the transaction (COMMIT, a DDL of MySQL)
+					beginErr = s.Begin(ctx)
+				}
 				a.post(func() {
 					if gen == t.runGen {
 						t.runStmt = st.Text
 					}
 				})
-				res, err := s.Execute(ctx, st.Text)
+				var res db.Result
+				err := beginErr
+				if err != nil {
+					err = fmt.Errorf("not run, the manual transaction can't be opened again: %w", err)
+				} else {
+					res, err = s.Execute(ctx, st.Text)
+				}
 				rs.elapsed = time.Since(rs.started)
 				if err == nil && res.Columns() != nil {
 					rs.isQuery, rs.cols = true, res.Columns()

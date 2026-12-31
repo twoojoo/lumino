@@ -504,3 +504,51 @@ func TestUIPipelineSession(t *testing.T) {
 		t.Error("the closed tab kept its session")
 	}
 }
+
+// TestUIManualScriptReopens: in manual mode the statements of a script after
+// one that ended the transaction (COMMIT, a DDL of MySQL) are not permanent.
+func TestUIManualScriptReopens(t *testing.T) {
+	for _, tc := range []struct{ name, script string }{
+		{"sqlite", "UPDATE customers SET name = 'a' WHERE id = 1; COMMIT; UPDATE customers SET name = 'b' WHERE id = 2;"},
+		{"mysql", "CREATE TABLE hunt_reopen.t (id int); INSERT INTO hunt_reopen.t VALUES (1);"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var h *harness
+			var c *ConsoleTab
+			if tc.name == "sqlite" {
+				h, _ = safetyTable(t, "local")
+				c = h.a.newConsole("lite", "main", "")
+			} else {
+				cfg := dbtest.Targets()["mysql"].Config
+				if !dbtest.Reachable("127.0.0.1:55306") {
+					t.Skip("mysql not running (make db-up)")
+				}
+				cfg.ID, cfg.Name, cfg.SavePassword = "my", "my dev", true
+				h = newHarness(t, []db.Config{cfg}, Options{})
+				c = h.a.newConsole("my", "", "")
+				h.frame()
+				if rs := h.runSQL(c, "CREATE DATABASE IF NOT EXISTS hunt_reopen"); rs.err != nil {
+					t.Fatal(rs.err)
+				}
+				defer func() {
+					c.setManual(false)
+					h.a.overlay = nil
+					conn := h.a.connState("my").conn
+					if err := dbtest.Load(context.Background(), conn, "DROP DATABASE hunt_reopen"); err != nil {
+						t.Error(err)
+					}
+				}()
+			}
+			h.frame()
+			c.setManual(true)
+			if rs := h.runSQL(c, tc.script); rs.err != nil {
+				t.Fatal(rs.err)
+			}
+			if !c.txActive {
+				t.Error("the last statement was committed in manual mode")
+			}
+			c.commit(true)
+			h.waitFor("rollback", func() bool { return !c.txActive })
+		})
+	}
+}
