@@ -57,15 +57,20 @@ func (a *App) duplicateConn(id string) {
 		s := *c.SSH
 		n.SSH = &s
 	}
-	if pw, ok := secrets.Get(id, secrets.Password); ok {
-		_ = secrets.Set(n.ID, secrets.Password, pw, n.SavePassword)
-	}
-	if s, ok := secrets.Get(id, secrets.SSH); ok {
-		_ = secrets.Set(n.ID, secrets.SSH, s, n.SavePassword)
-	}
 	a.prefs.PutConn(n)
 	a.savePrefs()
-	a.openConnDialog(n.ID)
+	a.await(func() {
+		if pw, ok := secrets.Get(id, secrets.Password); ok {
+			_ = secrets.Set(n.ID, secrets.Password, pw, n.SavePassword)
+		}
+		if s, ok := secrets.Get(id, secrets.SSH); ok {
+			_ = secrets.Set(n.ID, secrets.SSH, s, n.SavePassword)
+		}
+	}, func() {
+		if _, ok := a.prefs.Conn(n.ID); ok {
+			a.openConnDialog(n.ID)
+		}
+	})
 }
 
 func (a *App) deleteConn(id string) {
@@ -82,7 +87,7 @@ func (a *App) deleteConn(id string) {
 		}
 		a.disconnect(id)
 		delete(a.conns, id)
-		secrets.DeleteAll(id)
+		a.await(func() { secrets.DeleteAll(id) }, func() {})
 		_ = history.Clear(id)
 		a.prefs.RemoveConn(id)
 		a.savePrefs()

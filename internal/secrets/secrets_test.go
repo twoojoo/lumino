@@ -1,6 +1,9 @@
 package secrets
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestSecrets(t *testing.T) {
 	UseMock()
@@ -32,5 +35,47 @@ func TestSecrets(t *testing.T) {
 	DeleteAll("c1")
 	if _, ok := Get("c1", SSH); ok {
 		t.Fatal("DeleteAll left a secret")
+	}
+}
+
+// Calls made while the keyring is locked keep their order, and what doesn't
+// need the keyring doesn't wait for it.
+func TestLockedKeyring(t *testing.T) {
+	UseMock()
+	_ = Set("c1", Password, "old", true)
+	unlock := LockMock()
+	defer unlock()
+	mu.Lock()
+	probed = false
+	mu.Unlock()
+
+	free := make(chan struct{})
+	got := make(chan string, 1)
+	go func() {
+		Available()
+		go func() { v, _ := Get("c1", Password); got <- v }()
+		time.Sleep(20 * time.Millisecond)
+		go func() { _ = Set("c1", Password, "new", true) }()
+		time.Sleep(20 * time.Millisecond)
+		if v, ok := Get("c1", Password); !ok || v != "new" {
+			t.Errorf("known secret while locked: %q %v", v, ok)
+		}
+		close(free)
+	}()
+	select {
+	case <-free:
+	case <-time.After(3 * time.Second):
+		t.Fatal("blocked by the locked keyring")
+	}
+	unlock()
+	if v := <-got; v != "old" {
+		t.Fatalf("first read %q", v)
+	}
+	Flush(time.Second)
+	mu.Lock()
+	memory = map[string]string{}
+	mu.Unlock()
+	if v, _ := Get("c1", Password); v != "new" {
+		t.Fatalf("stored %q", v)
 	}
 }

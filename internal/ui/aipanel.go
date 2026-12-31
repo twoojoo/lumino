@@ -76,6 +76,8 @@ type AIPanel struct {
 	running bool
 	cancel  context.CancelFunc
 	runSeq  int      // events of older runs (stopped, new chat, other context) are dropped
+	noKeys  bool     // the keyring didn't give the API keys yet
+	ask     func()   // question waiting for them
 	notes   []string // results of approved actions, sent with the next message
 	attach  bool
 
@@ -91,10 +93,23 @@ var suggestions = [4]string{
 }
 
 func newAIPanel(a *App) *AIPanel {
-	p := AIPanel{app: a, cfg: ai.LoadConfig(), attach: true}
+	p := AIPanel{app: a, cfg: ai.ReadConfig(), attach: true, noKeys: true}
 	p.list.Axis = layout.Vertical
 	p.list.ScrollToEnd = true
 	p.input.Submit = true
+	var keys map[string]string
+	ids := p.cfg.KeyIDs()
+	a.await(func() { keys = ai.LoadKeys(ids) }, func() {
+		p.noKeys = false
+		p.cfg.SetKeys(keys)
+		if s, ok := a.overlay.(*AISettings); ok && s.apiKey.Text() == "" {
+			s.apiKey.SetText(p.cfg.Providers[s.sel].APIKey)
+		}
+		if ask := p.ask; ask != nil {
+			p.ask = nil
+			ask()
+		}
+	})
 	return &p
 }
 
@@ -191,6 +206,11 @@ func (p *AIPanel) sendTo(connID, text string) {
 	if cs.status != stReady {
 		id := cs.id
 		a.connect(id, func(*connState) { p.sendTo(id, text) })
+		return
+	}
+	if p.noKeys {
+		p.ask = func() { p.sendTo(connID, text) }
+		a.flash("Waiting for the system keyring…", false)
 		return
 	}
 	prov, model, err := p.cfg.Build()
@@ -827,12 +847,18 @@ func (s *AISettings) Layout(gtx C) D {
 		if s.connID != "" {
 			cfg.SetConnectionEnabled(s.connID, s.ctxOn)
 		}
-		if err := cfg.Save(); err != nil {
+		if keys, err := cfg.SaveFile(); err != nil {
 			s.err = err.Error()
 		} else {
-			s.done = true
 			gtx.Execute(key.FocusCmd{})
-			a.flash("Assistant settings saved ("+ai.ConfigPath()+")", false)
+			a.await(func() { err = keys() }, func() {
+				if err != nil {
+					s.err = "Keyring: " + err.Error()
+					return
+				}
+				s.done = true
+				a.flash("Assistant settings saved ("+ai.ConfigPath()+")", false)
+			})
 		}
 	}
 	if len(s.modelBtn) < len(s.models) {
