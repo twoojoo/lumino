@@ -146,7 +146,10 @@ func (a *Anthropic) Stream(ctx context.Context, req Request, onText func(string)
 		return nil, err
 	}
 
-	turn := Turn{Native: msg.ToParam()}
+	turn := Turn{}
+	if len(msg.Content) > 0 { // empty turns are rejected: neutral history
+		turn.Native = msg.ToParam()
+	}
 	for _, b := range msg.Content {
 		switch v := b.AsAny().(type) {
 		case anthropic.BetaTextBlock:
