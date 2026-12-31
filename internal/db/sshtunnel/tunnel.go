@@ -41,6 +41,14 @@ type Tunnel struct {
 	done   chan struct{}
 }
 
+// Limits of the bastion's answers: when the target can't be reached or the
+// network is gone nothing else would end the wait for minutes.
+var (
+	probeTimeout   = 20 * time.Second
+	keepAliveEvery = 30 * time.Second
+	keepAliveWait  = 20 * time.Second
+)
+
 // ErrPassphrase is returned when an encrypted key needs a passphrase.
 var ErrPassphrase = errors.New("the SSH key is encrypted: enter its passphrase")
 
@@ -140,7 +148,16 @@ func Open(ctx context.Context, c Config, target string) (*Tunnel, error) {
 	_ = raw.SetDeadline(time.Time{})
 	client := ssh.NewClient(sc, chans, reqs)
 	// check the target is reachable now: a clear error beats a driver timeout
-	probe, err := client.Dial("tcp", target)
+	// (not limited by ctx's deadline: the user may have been asked to trust the host)
+	pctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeTimeout)
+	stop := context.AfterFunc(ctx, func() {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	probe, err := client.DialContext(pctx, "tcp", target)
+	stop()
+	cancel()
 	if err != nil {
 		client.Close()
 		return nil, fmt.Errorf("SSH tunnel to %s: %w", target, err)
@@ -224,14 +241,17 @@ func (t *Tunnel) forward(local net.Conn) {
 
 func (t *Tunnel) keepAlive() {
 	defer t.wg.Done()
-	tk := time.NewTicker(30 * time.Second)
+	tk := time.NewTicker(keepAliveEvery)
 	defer tk.Stop()
 	for {
 		select {
 		case <-t.done:
 			return
 		case <-tk.C:
-			if _, _, err := t.client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+			timeout := time.AfterFunc(keepAliveWait, func() { t.client.Close() }) // ends SendRequest
+			_, _, err := t.client.SendRequest("keepalive@openssh.com", true, nil)
+			timeout.Stop()
+			if err != nil {
 				// the SSH connection is gone: close the forward so the
 				// driver gets errors instead of hanging
 				slog.Warn("ssh keepalive failed: closing the tunnel", "err", err)
