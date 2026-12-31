@@ -6,18 +6,23 @@ import (
 	"context"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"math/big"
 	"net"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
 
 	ch "github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 
 	"github.com/twoojoo/lumino/internal/db"
@@ -70,7 +75,7 @@ func newDialect() *dialect {
 	return &dialect{db.BaseDialect{
 		ID: "clickhouse", QuoteL: "`", QuoteR: "`", Fold: db.FoldNone, Params: db.ParamQuestion, LexOpts: lexOptions,
 		Reserved:   db.WordSet("SELECT FROM WHERE GROUP ORDER BY HAVING LIMIT JOIN AS ON AND OR NOT IN IS NULL TABLE DATABASE FORMAT SETTINGS FINAL"),
-		KeywordSet: keywords, FuncList: functions, TypeList: types, StringBackslash: true,
+		KeywordSet: keywords, FuncList: functions, TypeList: types, StringBackslash: true, IdentBackslash: true,
 		BytesLit: func(b []byte) string { return "unhex('" + hex.EncodeToString(b) + "')" },
 	}}
 }
@@ -84,13 +89,18 @@ func (d *dialect) BuildChange(ref db.ObjectRef, chg db.Change, literal bool) (st
 		if r, ok := cv.Value.(db.Raw); ok {
 			return string(r)
 		}
-		if _, isTime := cv.Value.(time.Time); literal || cv.Value == nil || isTime {
+		if _, isTime := cv.Value.(time.Time); literal || cv.Value == nil || isTime || cv.Kind == db.KindArray {
 			return d.Literal(cv.Value, cv.Kind)
 		}
 		args = append(args, cv.Value)
 		return "?"
 	}
 	table := d.Qualified(ref)
+	// the driver replaces every "?" of the statement, also in names
+	if strings.Contains(table, "?") || slices.ContainsFunc(append(chg.Key[:len(chg.Key):len(chg.Key)], chg.Values...),
+		func(cv db.ColValue) bool { return strings.Contains(cv.Column, "?") }) {
+		literal = true
+	}
 	switch chg.Op {
 	case db.OpInsert:
 		cols := make([]string, len(chg.Values))
@@ -119,13 +129,81 @@ func (d *dialect) Literal(v any, k db.Kind) string {
 	if t, ok := v.(time.Time); ok {
 		switch k {
 		case db.KindDate:
-			return "toDate('" + t.Format("2006-01-02") + "')"
+			// not toDate: values of Date32 columns before 1970 would become 1970-01-01
+			return "toDate32('" + t.Format("2006-01-02") + "')"
 		case db.KindTimestampTZ:
 			return "parseDateTime64BestEffort('" + t.UTC().Format("2006-01-02T15:04:05.999999999Z") + "', 9)"
 		}
 		return "toDateTime64('" + t.Format("2006-01-02 15:04:05.999999999") + "', 9)"
 	}
+	switch k {
+	case db.KindDecimal, db.KindFloat:
+		// a bare number is a Float64: decimals and 128/256-bit integers lose
+		// digits, and Float32 columns never equal it. Strings are read with
+		// the type of the column.
+		switch v.(type) {
+		case string, float64:
+			return d.QuoteString(db.FormatValue(v, k))
+		}
+	case db.KindArray:
+		if v != nil {
+			if s, ok := arrayLiteral(db.FormatValue(v, k), d.QuoteString); ok {
+				return s
+			}
+		}
+	}
 	return d.BaseDialect.Literal(v, k)
+}
+
+// arrayLiteral turns the JSON text arrays and maps are shown as into the
+// text ClickHouse reads for them, where strings have single quotes.
+func arrayLiteral(text string, quote func(string) string) (string, bool) {
+	dec := json.NewDecoder(strings.NewReader(text))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return "", false
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "", false
+	}
+	var b strings.Builder
+	var write func(v any)
+	write = func(v any) {
+		switch x := v.(type) {
+		case nil:
+			b.WriteString("NULL")
+		case string:
+			b.WriteString(quote(x))
+		case []any:
+			b.WriteByte('[')
+			for i, e := range x {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				write(e)
+			}
+			b.WriteByte(']')
+		case map[string]any:
+			b.WriteByte('{')
+			for i, k := range slices.Sorted(maps.Keys(x)) {
+				if i > 0 {
+					b.WriteByte(',')
+				}
+				b.WriteString(quote(k) + ":")
+				write(x[k])
+			}
+			b.WriteByte('}')
+		default:
+			fmt.Fprint(&b, x)
+		}
+	}
+	switch v.(type) {
+	case []any, map[string]any:
+		write(v)
+		return quote(b.String()), true
+	}
+	return "", false
 }
 
 var querySeq atomic.Int64
@@ -300,6 +378,15 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 
 func convert(col *db.Column, v any) any {
 	switch x := v.(type) {
+	case ch.JSON:
+		return jsonText(&x)
+	case *ch.JSON:
+		if x == nil {
+			return nil
+		}
+		return jsonText(x)
+	case chcol.Variant: // also Dynamic
+		return convert(col, x.Any())
 	case []byte:
 		if col.Kind == db.KindText {
 			return string(x)
@@ -313,6 +400,15 @@ func convert(col *db.Column, v any) any {
 		return formatTime(*x)
 	}
 	return bigInts(v)
+}
+
+// jsonText renders a JSON column; its Go value has no readable form.
+func jsonText(j *ch.JSON) any {
+	b, err := j.MarshalJSON()
+	if err != nil {
+		return fmt.Sprint(j.NestedMap())
+	}
+	return string(b)
 }
 
 // formatTime renders a Time value like the server does.
