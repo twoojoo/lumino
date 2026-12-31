@@ -370,17 +370,21 @@ func (c *conn) Subscribe(ctx context.Context, schema string, subjects []string, 
 		if err != nil {
 			return c.mapError(err)
 		}
-		for range len(chans) + len(patterns) { // confirmations (and refusals)
-			if _, err := ps.ReceiveTimeout(ctx, 10*time.Second); err != nil {
-				return c.mapError(err)
-			}
+		early, err := confirmed(len(chans)+len(patterns), func() (any, error) { return ps.ReceiveTimeout(ctx, 10*time.Second) })
+		if err != nil {
+			return c.mapError(err)
 		}
 		go func() {
 			for {
-				m, err := ps.ReceiveMessage(ctx)
-				if err != nil {
-					errs <- err
-					return
+				var m *redis.Message
+				if len(early) > 0 {
+					m, early = early[0], early[1:]
+				} else {
+					var err error
+					if m, err = ps.ReceiveMessage(ctx); err != nil {
+						errs <- err
+						return
+					}
 				}
 				select {
 				case msgs <- db.Message{Time: time.Now(), Subject: m.Channel, Payload: value(m.Payload)}:
@@ -406,6 +410,24 @@ func (c *conn) Subscribe(ctx context.Context, schema string, subjects []string, 
 			return nil
 		}
 	}
+}
+
+// confirmed waits for the confirmations of n subscriptions (or a refusal) and
+// returns the messages that arrived among them.
+func confirmed(n int, receive func() (any, error)) (early []*redis.Message, err error) {
+	for n > 0 {
+		r, err := receive()
+		if err != nil {
+			return nil, err
+		}
+		switch m := r.(type) {
+		case *redis.Subscription:
+			n--
+		case *redis.Message:
+			early = append(early, m)
+		}
+	}
+	return early, nil
 }
 
 func (c *conn) Channels(ctx context.Context) ([]db.LiveChannel, error) {

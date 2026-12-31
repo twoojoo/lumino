@@ -287,8 +287,34 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 		}
 		return int64(upTo - next)
 	}
-	const fast, slow = 250 * time.Millisecond, time.Second
-	pause, idle := fast, 0
+	const fast, slow, check = 250 * time.Millisecond, time.Second, 5 * time.Second
+	pause, checked := fast, time.Now()
+	emit := func(m *stored) {
+		msg := m.message()
+		msg.Lost = missed(m.Seq)
+		fn(msg)
+	}
+	// A stream deleted and created again starts from 1. When it is already
+	// past next, some of its messages were read (recent: the ones since the
+	// last check) and the ones before them, up to behind, were not.
+	type mark struct {
+		seq uint64
+		at  time.Time
+	}
+	var recent []mark
+	var behind, behindTo uint64
+	refresh := func(fresh *streamInfo) {
+		// a mirror keeps the sequences and the times of its origin
+		if again := !fresh.Created.Equal(si.Created) && fresh.Config.Mirror == nil; again || fresh.State.LastSeq+1 < next {
+			i := slices.IndexFunc(recent, func(m mark) bool { return !m.at.Before(fresh.Created) })
+			if again && i >= 0 {
+				behind, behindTo = 1, recent[i].seq
+			} else {
+				next, behind, behindTo = 1, 0, 0
+			}
+		}
+		si, checked, recent = fresh, time.Now(), nil
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -300,16 +326,31 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 			continue
 		}
 		got := false
-		err := c.walk(ctx, si, next, subject, 0, func(m *stored) bool {
-			if m.Seq < next { // the stream was created again
-				return false
+		var err error
+		if behind < behindTo {
+			err = c.walk(ctx, si, behind, subject, 0, func(m *stored) bool {
+				if m.Seq >= behindTo {
+					return false
+				}
+				behind = m.Seq + 1
+				fn(m.message())
+				return ctx.Err() == nil
+			})
+			if err == nil && ctx.Err() == nil {
+				behind = behindTo
 			}
-			msg := m.message()
-			msg.Lost = missed(m.Seq)
-			next, got = m.Seq+1, true
-			fn(msg)
-			return ctx.Err() == nil
-		})
+		}
+		if err == nil && ctx.Err() == nil {
+			err = c.walk(ctx, si, next, subject, 0, func(m *stored) bool {
+				if m.Seq < next { // the stream was created again
+					return false
+				}
+				emit(m)
+				next, got = m.Seq+1, true
+				recent = append(recent, mark{m.Seq, m.Time})
+				return ctx.Err() == nil
+			})
+		}
 		switch {
 		case ctx.Err() != nil:
 			return nil
@@ -318,29 +359,30 @@ func (c *conn) FollowSubject(ctx context.Context, _, log, subject string, ready 
 		case err != nil:
 			// a leader election, a server that stops: is it still there?
 			if fresh, e := c.stream(ctx, log); e == nil {
-				si = fresh
+				refresh(fresh)
 			} else if ctx.Err() == nil && (hasCode(e, errStreamNotFound) || isDenied(e)) {
 				return e
 			}
 			pause = slow
+			continue
 		case got:
 			pause = fast
 		default:
-			if pause = min(pause*3/2, slow); pause == slow {
-				if idle++; idle%5 != 0 {
-					continue
-				}
-				if fresh, e := c.stream(ctx, log); e == nil {
-					if si = fresh; fresh.State.LastSeq+1 < next { // created again
-						next = 1
-					} else if n := missed(fresh.State.LastSeq + 1); n > 0 {
-						fn(db.Message{Lost: n})
-						next = fresh.State.LastSeq + 1
-					}
-				} else if ctx.Err() == nil && hasCode(e, errStreamNotFound) {
-					return e
+			pause = min(pause*3/2, slow)
+		}
+		if time.Since(checked) < check {
+			continue
+		}
+		if fresh, e := c.stream(ctx, log); e == nil {
+			was := next
+			if refresh(fresh); !got && next == was && behind == behindTo {
+				if n := missed(fresh.State.LastSeq + 1); n > 0 {
+					fn(db.Message{Lost: n})
+					next = fresh.State.LastSeq + 1
 				}
 			}
+		} else if ctx.Err() == nil && hasCode(e, errStreamNotFound) {
+			return e
 		}
 	}
 }

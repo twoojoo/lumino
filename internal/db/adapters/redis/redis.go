@@ -242,6 +242,7 @@ type conn struct {
 
 	mx      sync.Mutex
 	clients map[int]redis.UniversalClient
+	closed  bool // the clients made from now on are closed
 }
 
 // dialer opens the sockets: directly or through the SSH tunnel, then TLS.
@@ -320,6 +321,9 @@ func (c *conn) client(n int) redis.UniversalClient {
 	cl := c.clients[n]
 	if cl == nil {
 		cl = c.newClient(n, c.mode, nil)
+		if c.closed { // what still runs must fail, not connect again
+			cl.Close()
+		}
 		c.clients[n] = cl
 	}
 	return cl
@@ -551,7 +555,7 @@ func (c *conn) Close() error {
 	for _, cl := range c.clients {
 		err = errors.Join(err, cl.Close())
 	}
-	c.clients = map[int]redis.UniversalClient{}
+	c.clients, c.closed = map[int]redis.UniversalClient{}, true
 	return err
 }
 
