@@ -115,6 +115,10 @@ func NewDialect() *Dialect {
 	return d
 }
 
+// TypedZone: the server keeps no offset and the driver returns timestamptz
+// in the local zone, so that's what is on screen.
+func (d *Dialect) TypedZone() *time.Location { return time.Local }
+
 // Literal adds a cast for UUID values. JSON has none: a jsonb cast would
 // reorder and deduplicate the keys of a json column.
 func (d *Dialect) Literal(v any, k db.Kind) string {

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"time"
 
 	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
@@ -153,6 +154,17 @@ func SQLDialect(l Language) (Dialect, bool) {
 		return s.Dialect(), true
 	}
 	return nil, false
+}
+
+// TypedZone is the zone of the timestamps with time zone typed without an
+// offset: the one their dialect shows them in (TypedZone method), else UTC.
+func TypedZone(l Language) *time.Location {
+	if d, ok := SQLDialect(l); ok {
+		if z, ok := d.(interface{ TypedZone() *time.Location }); ok {
+			return z.TypedZone()
+		}
+	}
+	return time.UTC
 }
 
 // RuntimeClassifier is implemented by languages with statements that can

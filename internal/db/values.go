@@ -201,7 +201,14 @@ var timeLayouts = []string{
 }
 
 // ParseTime parses the formats produced by FormatTime (and ISO 8601).
-func ParseTime(s string, k Kind) (time.Time, error) {
+func ParseTime(s string, k Kind) (time.Time, error) { return parseTimeIn(s, k, time.UTC) }
+
+// parseTimeIn is ParseTime with the zone of times without an offset.
+func parseTimeIn(s string, k Kind, loc *time.Location) (time.Time, error) {
+	parse := time.Parse
+	if loc != time.UTC {
+		parse = func(l, s string) (time.Time, error) { return time.ParseInLocation(l, s, loc) }
+	}
 	s = strings.TrimSpace(s)
 	if k == KindTime {
 		for _, l := range []string{"15:04:05.999999999", "15:04"} {
@@ -212,7 +219,7 @@ func ParseTime(s string, k Kind) (time.Time, error) {
 		return time.Time{}, fmt.Errorf("invalid time %q (expected HH:MM:SS)", s)
 	}
 	for _, l := range timeLayouts {
-		if t, err := time.Parse(l, s); err == nil {
+		if t, err := parse(l, s); err == nil {
 			return t, nil
 		}
 	}
@@ -227,7 +234,14 @@ func IsPlainNumber(s string) bool { return plainNumber.MatchString(s) }
 
 // ParseValue converts text typed in the grid to a bind value for a column
 // of kind k. It never returns nil: NULL is chosen explicitly in the UI.
-func ParseValue(s string, k Kind) (any, error) {
+func ParseValue(s string, k Kind) (any, error) { return ParseValueIn(s, k, time.UTC) }
+
+// ParseValueIn is ParseValue with the zone of timestamps with time zone typed
+// without an offset (see TypedZone).
+func ParseValueIn(s string, k Kind, loc *time.Location) (any, error) {
+	if k != KindTimestampTZ {
+		loc = time.UTC
+	}
 	t := strings.TrimSpace(s)
 	switch k {
 	case KindInt:
@@ -270,7 +284,7 @@ func ParseValue(s string, k Kind) (any, error) {
 		}
 		return t, nil
 	case KindDate, KindTimestamp, KindTimestampTZ:
-		v, err := ParseTime(t, k)
+		v, err := parseTimeIn(t, k, loc)
 		if err != nil {
 			return nil, err
 		}
