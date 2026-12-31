@@ -503,7 +503,11 @@ func (c *conn) ReadKey(ctx context.Context, schema, key, filter, cursor string, 
 		}
 		end := "+"
 		if cursor != "0" {
-			end = "(" + cursor
+			last, err := parseStreamID(cursor)
+			if err != nil {
+				return nil, err
+			}
+			end = last.before().String() // "(id" needs Redis 6.2
 		}
 		l, err := list("xrevrange", key, end, "-", "count", n)
 		if err != nil {
@@ -802,6 +806,12 @@ func (c *conn) plan(e db.KeyEdit) (cmds []step, checks []check, err error) {
 					run(expire(d)...)
 				} else if at(o, 2) != nil && !valueChanged {
 					run("HPERSIST", k, "FIELDS", "1", nf)
+				} else if len(o) > 2 && at(o, 2) == nil && valueChanged && c.has("hpttl") {
+					// writing the value would remove an expiration set meanwhile
+					checks = append(checks, check{args: []string{"HPTTL", k, "FIELDS", "1", str(at(o, 0))}, want: func(v any) bool {
+						l, _ := v.([]any)
+						return len(l) == 1 && l[0] == int64(-1)
+					}})
 				}
 			}
 		case "list":
@@ -1178,6 +1188,14 @@ type streamID struct {
 }
 
 func (i streamID) String() string { return fmt.Sprintf("%d-%d", i.ms, i.seq) }
+
+// before is the id preceding i.
+func (i streamID) before() streamID {
+	if i.seq > 0 {
+		return streamID{ms: i.ms, seq: i.seq - 1}
+	}
+	return streamID{ms: i.ms - 1, seq: math.MaxUint64}
+}
 
 func (i streamID) after(o streamID) bool {
 	if i.auto {

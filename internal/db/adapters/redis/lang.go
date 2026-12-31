@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -125,21 +126,49 @@ func (*language) MenuLabels() (string, string)                            { retu
 func (*language) Templates(db.ObjectRef, *db.TableInfo) string            { return "" }
 func (*language) RenderChange(db.ObjectRef, db.Change) string             { return "" }
 
-// InsertText writes an exported row as a command: hashes (field, value),
-// sorted sets (member, score) and single columns become HSET, ZADD, RPUSH.
+// InsertText writes an exported row as a command. The columns tell the type:
+// the ones of the key browser (KeyTypes), or of the replies of the console.
 func (*language) InsertText(ref db.ObjectRef, cols []db.Column, row db.Row) string {
 	key := ref.Name
 	if key == "" {
 		key = "key"
 	}
 	name := func(i int) string { return strings.ToLower(cols[i].Name) }
+	two := func(a, b string) bool {
+		return len(cols) >= 2 && len(row) >= 2 && name(0) == a && name(1) == b
+	}
+	from := 0 // first field of an entry
 	switch {
-	case len(cols) >= 2 && len(row) >= 2 && name(0) == "field" && name(1) == "value":
+	case (two("field", "value") || two("key", "value")) && row[1] == nil:
+		return "# " + quoteArg(str(row[0])) + " has no value" // it isn't there: not to be created empty
+	case two("field", "value"):
 		return command("HSET", key, str(row[0]), str(row[1]))
-	case len(cols) >= 2 && len(row) >= 2 && name(0) == "member" && name(1) == "score":
+	case two("member", "score"):
 		return command("ZADD", key, str(row[1]), str(row[0]))
-	case len(cols) >= 2 && len(row) >= 2 && name(0) == "key" && name(1) == "value":
+	case two("key", "value"):
 		return command("SET", str(row[0]), str(row[1]))
+	case two("index", "value") && cols[0].Kind == db.KindInt && cols[0].Nullable: // a list
+		return command("RPUSH", key, str(row[1]))
+	case two("index", "value"):
+		return command("ARSET", key, str(row[0]), str(row[1]))
+	case two("element", "attributes"):
+		return "" // the vector isn't shown
+	case two("time", "value"):
+		if at, ok := row[0].(time.Time); ok {
+			return command("TS.ADD", key, strconv.FormatInt(at.UnixMilli(), 10), str(row[1]))
+		}
+	case two("id", "fields") && cols[1].Kind == db.KindJSON:
+		kv, err := parseFields(str(row[1]))
+		if err != nil {
+			return ""
+		}
+		return command(append([]string{"XADD", key, "*"}, kv...)...)
+	case two("stream", "id") && isEntryID(row[1]):
+		key, from = str(row[0]), 2
+	case len(cols) > 1 && len(row) > 1 && name(0) == "id" && isEntryID(row[0]):
+		from = 1
+	case len(cols) == 1 && len(row) == 1 && name(0) == "value" && cols[0].Kind == db.KindJSON:
+		return command("JSON.SET", key, "$", str(row[0]))
 	case len(cols) == 1 && len(row) == 1 && name(0) == "member":
 		return command("SADD", key, str(row[0]))
 	case len(cols) == 1 && len(row) == 1:
@@ -147,11 +176,18 @@ func (*language) InsertText(ref db.ObjectRef, cols []db.Column, row db.Row) stri
 	}
 	args := []string{"XADD", key, "*"}
 	for i, c := range cols {
-		if i < len(row) && row[i] != nil {
+		if i >= from && i < len(row) && row[i] != nil {
 			args = append(args, c.Name, str(row[i]))
 		}
 	}
 	return command(args...)
+}
+
+// isEntryID reports whether a value is the id of a stream entry.
+func isEntryID(v any) bool {
+	s := str(v)
+	_, err := parseStreamID(s)
+	return err == nil && strings.Contains(s, "-")
 }
 func (*language) InsertFormat() (string, string) { return "Redis commands", "redis" }
 
@@ -188,7 +224,8 @@ func (l *language) loadDocs(ctx context.Context) {
 		if l.c == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		// there is one attempt: typing on must not abandon it
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		v, err := l.c.client(l.c.database).Do(ctx, "command", "docs").Result()
 		if err != nil {

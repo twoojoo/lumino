@@ -46,7 +46,7 @@ var (
 	destructives = set(`flushall flushdb shutdown swapdb failover replicaof slaveof debug migrate trimslots
 		function|flush acl|deluser acl|delrole cluster|reset cluster|flushslots cluster|flushslot cluster|forget
 		cluster|failover cluster|delslots cluster|delslotsrange cluster|setslot cluster|replicate module|unload
-		ft.dropindex ft.drop xgroup|destroy`)
+		ft.dropindex ft.drop ft._dropindexifx ft._dropifx xgroup|destroy`)
 
 	// refused in a console: they turn the connection into a stream or
 	// change its identity or protocol.
