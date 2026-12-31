@@ -187,12 +187,16 @@ func EditValue(v any, from, to Kind) (any, error) {
 		return nil, nil
 	case Deferred, Special:
 		return nil, errors.New("not a value")
-	case string, int64, uint64, float64, bool, time.Time:
+	case int64, uint64, float64:
+		if from == to || to == KindOther { // SQLite columns without a type keep the one of the value
+			return v, nil
+		}
+	case string, bool, time.Time:
 		if from == to {
 			return v, nil
 		}
 	case []byte:
-		if from == to && to == KindBytes {
+		if from == to && to == KindBytes || to == KindOther {
 			return v, nil
 		}
 		if from == KindBytes && to == KindVector { // MariaDB: reported as VARBINARY

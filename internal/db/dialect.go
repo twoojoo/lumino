@@ -193,6 +193,9 @@ func (d *BaseDialect) SelectAll(ref ObjectRef, where, orderBy string) string {
 		b.WriteString(w)
 	}
 	if o := strings.TrimSpace(orderBy); o != "" {
+		if sqlx.EndsInLineComment(b.String(), &d.LexOpts) {
+			b.WriteByte('\n')
+		}
 		b.WriteString(" ORDER BY ")
 		b.WriteString(o)
 	}
