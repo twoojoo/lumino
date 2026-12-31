@@ -224,7 +224,7 @@ func (t *TableTab) paste(text string, asRows bool) {
 		return
 	}
 	var tab clipTable
-	if c := t.a.gridClip; c != nil && strings.TrimSuffix(normalizeNewlines(text), "\n") == strings.TrimSuffix(c.text, "\n") {
+	if c := t.a.gridClip; c != nil && strings.TrimSuffix(normalizeNewlines(text), "\n") == strings.TrimSuffix(normalizeNewlines(c.text), "\n") {
 		tab = c.table()
 	} else {
 		tab = parseClipboard(text)
@@ -405,6 +405,11 @@ func (t *TableTab) duplicateRows(rows []int) {
 		}
 	}
 	t.fillValues("Not duplicated", vals, rows[0], 0, func() {
+		if _, reviewing := a.overlay.(*SQLReview); reviewing {
+			// the save reloads the table: these rows would be lost
+			a.flash("Not duplicated: other changes were being saved", true)
+			return
+		}
 		if t.data != data || t.insertBlocked() != "" || !t.flushEdits() {
 			a.flash("Not duplicated: the table was reloaded meanwhile", true)
 			return
@@ -415,6 +420,10 @@ func (t *TableTab) duplicateRows(rows []int) {
 					continue
 				}
 				x, err := db.EditValue(v, cols[c].Kind, t.column(c).Kind)
+				if s, ok := v.(string); ok && err != nil {
+					// the text the server gave for this column ("$12.34"): it reads it back
+					x, err = s, nil
+				}
 				if err != nil {
 					a.flash("Not duplicated: "+cols[c].Name+": "+err.Error(), true)
 					return
