@@ -179,6 +179,13 @@ func (d *dialect) BuildChange(ref db.ObjectRef, ch db.Change, literal bool) (str
 		switch {
 		case cv.Value == nil:
 			b.WriteString(c + " IS NULL")
+		case cv.Kind == db.KindTime:
+			// bound as a time.Time it would be a datetimeoffset, which
+			// doesn't compare with time
+			if t, ok := cv.Value.(time.Time); ok {
+				cv.Value = db.FormatTime(t, cv.Kind)
+			}
+			b.WriteString(c + " = " + val(cv))
 		case datetimeKey(cv):
 			p := val(cv)
 			fmt.Fprintf(&b, "(%s = %s OR %s = TRY_CAST(%s AS datetime))", c, p, c, p)
@@ -269,9 +276,7 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 		q.Set("encrypt", "false")
 		q.Set("TrustServerCertificate", "true")
 	}
-	for k, v := range cfg.Params {
-		q.Set(k, v)
-	}
+	setParams(q, cfg.Params)
 	// IPv6 addresses need brackets in the URL
 	host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
 	u := &url.URL{Scheme: "sqlserver", User: url.UserPassword(cfg.User, cfg.Password), Host: net.JoinHostPort(host, strconv.Itoa(port)), RawQuery: q.Encode()}
@@ -300,6 +305,20 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	c := &sqlbase.Conn{DB: sdb, Inf: d.Info(), Cap: caps, D: dia, Version: "SQL Server " + ver, H: h, InitSQL: cfg.InitSQL}
 	c.Cat = &catalog{db: sdb, d: dia}
 	return c, nil
+}
+
+// setParams adds the connection parameters, whose names are case-insensitive:
+// the driver refuses to connect with both encrypt and Encrypt.
+func setParams(q url.Values, params map[string]string) {
+	for k, v := range params {
+		k = strings.TrimSpace(k)
+		for have := range q {
+			if strings.EqualFold(have, k) {
+				q.Del(have)
+			}
+		}
+		q.Set(k, v)
+	}
 }
 
 // returnsRows: T-SQL batches often mix statements (DECLARE …; SELECT …);
@@ -387,6 +406,9 @@ func startsRows(up, prev string, rest []sqlx.Token, insertSource *bool) bool {
 
 // convert fixes the driver's raw values.
 func convert(col *db.Column, v any) any {
+	if f, ok := v.(float64); ok && col.DBType == "REAL" {
+		return float32(f) // widened by the driver: 0.1 was 0.10000000149011612
+	}
 	b, ok := v.([]byte)
 	if !ok {
 		return v
