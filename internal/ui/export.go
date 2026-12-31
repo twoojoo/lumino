@@ -93,14 +93,17 @@ func newRowWriter(w io.Writer, format string, cols []db.Column, lang db.Language
 			}
 		}
 	case "json":
-		seen := map[string]int{}
+		used, seen := map[string]bool{}, map[string]bool{}
+		for _, c := range cols {
+			used[c.Name] = true
+		}
 		rw.names = make([]string, len(cols))
 		for i, c := range cols {
 			name := c.Name
-			if n := seen[name]; n > 0 {
-				name = fmt.Sprintf("%s_%d", name, n+1)
+			for n := 2; seen[c.Name] && used[name]; n++ { // "a_2" may be a column too
+				name = fmt.Sprintf("%s_%d", c.Name, n)
 			}
-			seen[c.Name]++
+			seen[c.Name], used[name] = true, true
 			rw.names[i] = name
 		}
 		rw.w.WriteString("[\n")
@@ -219,7 +222,14 @@ func (rw *rowWriter) write(row []any) error {
 		rw.w.WriteString(q + "\n")
 	}
 	rw.n++
-	return nil
+	return rw.failed()
+}
+
+// failed is the error of the writes so far: an export stops there, without
+// reading the rest of the table.
+func (rw *rowWriter) failed() error {
+	_, err := rw.w.Write(nil)
+	return err
 }
 
 func (rw *rowWriter) close() error {
@@ -258,7 +268,7 @@ func (rw *rowWriter) writeDoc(d db.DocNode, enc func(db.DocNode, string) ([]byte
 	}
 	rw.w.Write(b)
 	rw.n++
-	return nil
+	return rw.failed()
 }
 
 // writeRows writes a block of rows (clipboard copies).
@@ -299,7 +309,8 @@ type ExportDialog struct {
 	rs      *resultSet
 	query   string // statement re-run for "all rows" ("" = not possible)
 	ref     db.ObjectRef
-	schema  string // session schema of the console ("all rows" re-runs there)
+	catalog string // session catalog and schema of the console ("all rows" re-runs there)
+	schema  string
 	format  int
 	formats [][3]string // exportFormatsFor the connection
 	all     bool
@@ -406,7 +417,7 @@ func (d *ExportDialog) start() {
 		}
 	}
 	cells := d.rs.cells
-	all, query, schema := d.all, d.query, d.schema
+	all, query, catalog, schema := d.all, d.query, d.catalog, d.schema
 	cs := a.connState(d.connID)
 	conn := cs.conn
 	ref := d.ref
@@ -488,7 +499,11 @@ func (d *ExportDialog) start() {
 					return fmt.Errorf("read-only session: %w", err)
 				}
 			}
-			if schema != "" {
+			if cs, ok := s.(db.CatalogSession); ok && catalog != "" {
+				if err := cs.SetCurrentCatalog(ctx, catalog, schema); err != nil && !errors.Is(err, db.ErrNotSupported) {
+					return fmt.Errorf("catalog %s: %w", catalog, err)
+				}
+			} else if schema != "" {
 				if err := s.SetCurrentSchema(ctx, schema); err != nil && !errors.Is(err, db.ErrNotSupported) {
 					return fmt.Errorf("schema %s: %w", schema, err)
 				}
