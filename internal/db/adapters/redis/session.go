@@ -224,7 +224,10 @@ func (s *session) do(ctx context.Context, args []string) (any, error) {
 				return nil, ctx.Err()
 			}
 			err = s.c.mapError(err)
-			if lost {
+			switch {
+			case lost && strings.EqualFold(args[0], "exec"):
+				err = fmt.Errorf("%w (before answering EXEC: the queued commands may have run)", err)
+			case lost:
 				err = fmt.Errorf("%w (the open MULTI was discarded)", err)
 			}
 			return nil, err

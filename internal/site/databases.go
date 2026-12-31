@@ -179,7 +179,7 @@ SELECT d, (SELECT count(*) FROM orders WHERE date(created_at) = d) AS orders FRO
 			"Navigator with schemas, tables, views, functions, procedures, sequences and triggers.",
 			"Server-side cancel of running queries.",
 			"Inline editing with SQL review, manual transactions per console.",
-			"SQL Server has no read-only sessions: read-only connections are guarded by Lumino's own statement checks, and the AI assistant proposes queries instead of running them.",
+			"SQL Server has no read-only sessions: read-only connections are guarded by Lumino's own statement checks, and the AI assistant proposes queries instead of running them. For a guarantee of the server use a login that can only read (db_datareader).",
 			"TLS encryption and SSH tunnels.",
 			"Tables with heavy nvarchar(max), varbinary(max) or xml columns open right away: with a primary key, values above 8 KB are read only when you open, copy or export them.",
 		},
@@ -239,6 +239,7 @@ SELECT owner, object_name, status FROM all_objects WHERE object_type = 'PROCEDUR
 		},
 		Notes: []string{
 			"ClickHouse has no transactions: there is no manual transaction mode.",
+			"Read-only connections are guarded by Lumino's own statement checks, not by the server: for a guarantee of the server use a user with only SELECT grants or a readonly profile.",
 			"Updates and deletes are applied as ALTER TABLE … UPDATE/DELETE mutations, which rewrite data parts asynchronously; the UI warns before saving them.",
 		},
 		ExampleTitle: "An analytical query",

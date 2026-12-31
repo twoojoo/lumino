@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -184,61 +185,74 @@ func (a *App) connectOr(id string, then func(*connState), failed func(error)) {
 		cs.fail(err)
 		return
 	}
-	info := cs.info()
-	needPw := info.Has(db.FieldPassword)
-	if needPw {
-		if pw, ok := secrets.Get(id, secrets.Password); ok {
+	// connecting while the keyring answers and the prompt is open: the tree
+	// doesn't ask again
+	cs.status, cs.err = stConnecting, nil
+	cs.gen++
+	gen := cs.gen
+	hasPw := cs.info().Has(db.FieldPassword)
+	// password, or the passphrase of an encrypted key (asked only once the
+	// key turned out to be encrypted)
+	hasSSH := c.SSH != nil && c.SSH.Host != "" && (c.SSH.Auth == "password" || c.SSH.Auth == "" || c.SSH.Auth == "key")
+	var pw, sshSecret string
+	var pwOK, sshOK bool
+	a.await(func() {
+		if hasPw {
+			pw, pwOK = secrets.Get(id, secrets.Password)
+		}
+		if hasSSH {
+			sshSecret, sshOK = secrets.Get(id, secrets.SSH)
+		}
+	}, func() {
+		if cs.gen != gen { // disconnected meanwhile
+			return
+		}
+		if pwOK {
 			c.Password = pw
-			needPw = false
-		} else if c.SavePassword {
-			needPw = true // saved but missing (keyring cleared): ask again
 		}
-	}
-	needSSH := false
-	if c.SSH != nil && c.SSH.Host != "" && (c.SSH.Auth == "password" || c.SSH.Auth == "" || c.SSH.Auth == "key") {
-		// password, or the passphrase of an encrypted key (asked only
-		// once the key turned out to be encrypted)
-		s := *c.SSH
-		if v, ok := secrets.Get(id, secrets.SSH); ok {
-			s.Secret = v
-		} else {
-			needSSH = s.Auth != "key" || cs.askPassphrase
+		if hasSSH {
+			s := *c.SSH
+			s.Secret = sshSecret
+			c.SSH = &s
 		}
-		c.SSH = &s
+		a.connectWith(cs, c, hasPw && !pwOK && (!passwordOptional(&c) || cs.askPassword),
+			hasSSH && !sshOK && (c.SSH.Auth != "key" || cs.askPassphrase))
+	})
+}
+
+// connectWith opens the connection after asking for the secrets it misses.
+func (a *App) connectWith(cs *connState, c db.Config, needPw, needSSH bool) {
+	if !needPw && !needSSH {
+		a.openConn(cs, c, nil)
+		return
 	}
-	needPw = needPw && (!passwordOptional(&c) || cs.askPassword)
-	if needPw || needSSH {
-		// connecting while the prompt is open: the tree doesn't ask again
-		cs.status, cs.err = stConnecting, nil
-		cs.gen++
-		gen := cs.gen
-		a.pushOverlay(newSecretPrompt(a, &c, needPw, needSSH, func(pw, sshSecret string, save bool) {
-			if cs.gen != gen {
-				return
-			}
-			if needPw {
-				c.Password = pw
-			}
-			if needSSH {
-				c.SSH.Secret = sshSecret
-			}
-			// secrets are remembered only once they worked
-			a.openConn(cs, c, func() {
+	id, gen := cs.id, cs.gen
+	a.pushOverlay(newSecretPrompt(a, &c, needPw, needSSH, func(pw, sshSecret string, save bool) {
+		if cs.gen != gen {
+			return
+		}
+		if needPw {
+			c.Password = pw
+		}
+		if needSSH {
+			c.SSH.Secret = sshSecret
+		}
+		// secrets are remembered only once they worked
+		a.openConn(cs, c, func() {
+			a.await(func() {
 				if needPw {
 					_ = secrets.Set(id, secrets.Password, pw, save && c.SavePassword)
 				}
 				if needSSH {
 					_ = secrets.Set(id, secrets.SSH, sshSecret, save && c.SavePassword)
 				}
-			})
-		}, func() {
-			if cs.gen == gen {
-				cs.fail(errConnectCancelled)
-			}
-		}))
-		return
-	}
-	a.openConn(cs, c, nil)
+			}, func() {})
+		})
+	}, func() {
+		if cs.gen == gen {
+			cs.fail(errConnectCancelled)
+		}
+	}))
 }
 
 var errConnectCancelled = errors.New("connection cancelled")
@@ -439,8 +453,15 @@ func (cs *connState) loadTable(ref db.ObjectRef, then func(*db.TableInfo, error)
 					then(nil, errors.New("connection was reset"))
 					return
 				}
-				if err == nil && cs.loadSeq[k] == seq {
-					cs.tables[ref] = t // cached unless refreshed meanwhile
+				if cs.loadSeq[k] == seq { // cached unless refreshed meanwhile
+					delete(cs.loadSeq, k)
+					if err == nil {
+						cs.tables[ref] = t
+						delete(cs.errs, k)
+					} else if cs.loading[k] { // the tree waits: this load replaced its own
+						cs.errs[k] = err
+					}
+					delete(cs.loading, k)
 				}
 				then(t, err)
 			})
@@ -505,11 +526,13 @@ func (cs *connState) refreshSchema(k metaKey) {
 func (cs *connState) refreshCatalog(cat string) {
 	delete(cs.schemas, cat)
 	cs.forget("schemas:"+cat, true)
-	for k := range cs.objects {
-		if k.catalog == cat {
-			cs.refreshSchema(k)
-		}
+	for _, kind := range []string{"objects:", "completion:", "fields:", "table:"} {
+		cs.forget(kind+cat+"\x00", false)
 	}
+	in := func(k metaKey) bool { return k.catalog == cat }
+	maps.DeleteFunc(cs.objects, func(k metaKey, _ []db.Object) bool { return in(k) })
+	maps.DeleteFunc(cs.completion, func(k metaKey, _ map[string][]string) bool { return in(k) })
+	maps.DeleteFunc(cs.tables, func(r db.ObjectRef, _ *db.TableInfo) bool { return in(keyOf(r)) })
 }
 
 // refreshAll forgets every cached object.

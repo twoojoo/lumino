@@ -115,11 +115,14 @@ func (c *catalog) Table(ctx context.Context, ref db.ObjectRef) (*db.TableInfo, e
 	}
 	t := &db.TableInfo{Ref: ref, RowEstimate: -1}
 	cols, err := sqlbase.Recs(ctx, c.db, `
-SELECT c.name, TYPE_NAME(c.user_type_id) AS type, c.max_length, c.precision, c.scale, c.is_nullable,
+SELECT c.name, COALESCE(TYPE_NAME(bt.user_type_id), ty.name) AS type, c.max_length,
+       CASE WHEN bt.user_type_id IS NULL THEN '' ELSE SCHEMA_NAME(ty.schema_id) END AS aliasschema, ty.name AS alias, c.precision, c.scale, c.is_nullable,
        c.is_identity, COALESCE(dc.definition, '') AS def, COALESCE(cc.definition, '') AS gen,
        COALESCE(CAST(ic.seed_value AS nvarchar(40)), '') AS seed, COALESCE(CAST(ic.increment_value AS nvarchar(40)), '') AS incr,
        COALESCE(CAST(ep.value AS nvarchar(4000)), '') AS comment, COALESCE(dc.name, '') AS defname
 FROM sys.columns c
+JOIN sys.types ty ON ty.user_type_id = c.user_type_id
+LEFT JOIN sys.types bt ON ty.is_user_defined = 1 AND ty.is_assembly_type = 0 AND bt.user_type_id = ty.system_type_id
 LEFT JOIN sys.default_constraints dc ON dc.object_id = c.default_object_id
 LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id
 LEFT JOIN sys.identity_columns ic ON ic.object_id = c.object_id AND ic.column_id = c.column_id
@@ -130,6 +133,9 @@ WHERE c.object_id = @p1 ORDER BY c.column_id`, id)
 	}
 	for _, r := range cols {
 		typ := typeSQL(r)
+		if r["aliasschema"] != "" { // CREATE TYPE … FROM: its kind is the base type's
+			typ = c.d.Qualified(db.ObjectRef{Schema: r["aliasschema"], Name: r["alias"]})
+		}
 		tc := db.TableColumn{Name: r["name"], Type: typ, Kind: KindOf(r["type"]), Nullable: r.Bool("is_nullable"),
 			Default: r["def"], HasDefault: r["def"] != "", AutoIncr: r.Bool("is_identity"), Generated: r["gen"], Comment: r["comment"]}
 		if tc.AutoIncr {
@@ -243,7 +249,14 @@ func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 		if def == "" {
 			return "", fmt.Errorf("the definition of %s is not visible (encrypted or missing VIEW DEFINITION permission)", ref)
 		}
-		return strings.TrimSpace(def) + "\nGO\n", nil
+		var b strings.Builder
+		b.WriteString(strings.TrimSpace(def) + "\nGO\n")
+		if ref.Type == db.ObjView {
+			if err := c.triggersDDL(ctx, &b, id, ref); err != nil {
+				return "", err
+			}
+		}
+		return b.String(), nil
 	case db.ObjSequence:
 		recs, err := sqlbase.Recs(ctx, c.db, `
 SELECT TYPE_NAME(user_type_id) AS type, CAST(start_value AS nvarchar(40)) AS start, CAST(increment AS nvarchar(40)) AS inc,
@@ -279,6 +292,23 @@ FROM sys.sequences WHERE object_id = OBJECT_ID(@p1)`, c.d.QuoteAlways(ref.Schema
 	}
 	for _, n := range pc {
 		persisted[n] = true
+	}
+	// collations other than the database's, and sparse columns
+	colExtra := map[string]string{}
+	ce, err := sqlbase.Recs(ctx, c.db, `
+SELECT c.name, c.is_sparse, CASE WHEN t.is_user_defined = 0 AND c.collation_name <> CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS sysname)
+       THEN c.collation_name ELSE '' END AS coll
+FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE c.object_id = @p1`, id)
+	if err != nil {
+		return "", mapError(err)
+	}
+	for _, r := range ce {
+		if r["coll"] != "" {
+			colExtra[r["name"]] += " COLLATE " + r["coll"]
+		}
+		if r.Bool("is_sparse") {
+			colExtra[r["name"]] += " SPARSE"
+		}
 	}
 	// index key columns with their direction, and included columns
 	ixKeys, ixIncl := map[string][]string{}, map[string][]string{}
@@ -338,7 +368,7 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 			defs = append(defs, s)
 			continue
 		}
-		s := "    " + q(col.Name) + " " + col.Type
+		s := "    " + q(col.Name) + " " + col.Type + colExtra[col.Name]
 		if !col.Nullable {
 			s += " NOT NULL"
 		} else {
@@ -391,10 +421,39 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 	for _, s := range after {
 		b.WriteString("\n" + s + "\n")
 	}
-	for _, tr := range t.Triggers {
-		b.WriteString("GO\n" + strings.TrimSpace(tr.Definition) + "\nGO\n")
+	off, err := sqlbase.Strings(ctx, c.db, `
+SELECT name FROM sys.foreign_keys WHERE parent_object_id = @p1 AND is_disabled = 1
+UNION ALL SELECT name FROM sys.check_constraints WHERE parent_object_id = @p1 AND is_disabled = 1 ORDER BY name`, id)
+	if err != nil {
+		return "", mapError(err)
+	}
+	for _, n := range off {
+		fmt.Fprintf(&b, "\nALTER TABLE %s NOCHECK CONSTRAINT %s;\n", c.d.Qualified(ref), q(n))
+	}
+	if err := c.triggersDDL(ctx, &b, id, ref); err != nil {
+		return "", err
 	}
 	return b.String(), nil
+}
+
+// triggersDDL appends the triggers of a table or view, each in its batch.
+func (c *catalog) triggersDDL(ctx context.Context, b *strings.Builder, id string, ref db.ObjectRef) error {
+	recs, err := sqlbase.Recs(ctx, c.db, `
+SELECT name, OBJECT_DEFINITION(object_id) AS def, is_disabled FROM sys.triggers WHERE parent_id = @p1 ORDER BY name`, id)
+	if err != nil {
+		return mapError(err)
+	}
+	for _, r := range recs {
+		if r["def"] == "" {
+			fmt.Fprintf(b, "-- trigger %s: its definition is not visible\n", c.d.Quote(r["name"]))
+			continue
+		}
+		b.WriteString("GO\n" + strings.TrimSpace(r["def"]) + "\nGO\n")
+		if r.Bool("is_disabled") {
+			fmt.Fprintf(b, "DISABLE TRIGGER %s ON %s;\n", c.d.Qualified(db.ObjectRef{Schema: ref.Schema, Name: r["name"]}), c.d.Qualified(ref))
+		}
+	}
+	return nil
 }
 
 // indexDDL scripts the indexes that are not PRIMARY KEY / UNIQUE constraints,

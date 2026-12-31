@@ -146,10 +146,12 @@ func docKey(dl db.DocumentLanguage, d db.DocNode) ([]db.ColValue, bool) {
 	return []db.ColValue{{Column: "_id", Kind: id.Kind, Value: db.Raw(lit)}}, true
 }
 
-// oneLine joins a literal on one line (single-line editors).
+// oneLine joins a formatted literal on one line (single-line editors). Only
+// the line breaks and the indentation go: strings keep their spaces.
 func oneLine(s string) string {
-	if !strings.Contains(s, "\n") {
-		return s
+	lines := strings.Split(s, "\n")
+	for i := range lines[1:] {
+		lines[i+1] = strings.TrimLeft(lines[i+1], " \t")
 	}
-	return strings.Join(strings.Fields(s), " ")
+	return strings.Join(lines, " ")
 }

@@ -96,8 +96,10 @@ func unfilteredDML(toks []ctok) bool {
 			continue
 		}
 		switch prev := word(i - 1); {
-		case prev == "AS" || prev == "FOR" || prev == "KEY" || prev == "ON":
+		case prev == "AS" || prev == "FOR" || prev == "KEY":
 			continue // an alias, row locks, ON DUPLICATE KEY UPDATE
+		case prev == "ON" && fkActions[word(i+1)]:
+			continue // a foreign key; SET NOCOUNT ON DELETE … is a statement
 		case prev == "DO" && word(i+1) == "SET" || prev == "THEN" && merge:
 			continue // ON CONFLICT DO UPDATE, MERGE: only the rows matched
 		}
@@ -131,10 +133,16 @@ func unfilteredDML(toks []ctok) bool {
 	return false
 }
 
+// fkActions start the action of ON DELETE and ON UPDATE.
+var fkActions = map[string]bool{"CASCADE": true, "RESTRICT": true, "NO": true, "SET": true}
+
 // classify is Classify, also telling whether the statement updates or
 // deletes every row of a table.
 func classify(stmt string, o *sqlx.Options) (_ StmtKind, unfiltered bool) {
-	toks := classifyTokens(stmt, o, 0)
+	return classifyToks(classifyTokens(stmt, o, 0), stmt, o)
+}
+
+func classifyToks(toks []ctok, stmt string, o *sqlx.Options) (_ StmtKind, unfiltered bool) {
 	var ws []cword
 	for i, t := range toks {
 		if t.kind != sqlx.TWord {
@@ -170,12 +178,33 @@ func classify(stmt string, o *sqlx.Options) (_ StmtKind, unfiltered bool) {
 		words[i] = w.text
 	}
 	k := classifyFirst(words, ws, stmt)
-	switch words[0] {
-	case "SHOW", "LIST", "HELP":
-		return k, false // SHOW CREATE TABLE … only reports
-	case "EXPLAIN", "DESCRIBE", "DESC":
-		if !slices.Contains(words, "ANALYZE") && !slices.Contains(words, "ANALYSE") {
-			return k, false // a plain plan doesn't run the statement
+	reports := words[0] == "SHOW" || words[0] == "LIST" || words[0] == "HELP" // SHOW CREATE TABLE … only reports
+	if words[0] == "EXPLAIN" || words[0] == "DESCRIBE" || words[0] == "DESC" {
+		// a plain plan doesn't run the statement
+		reports = !slices.Contains(words, "ANALYZE") && !slices.Contains(words, "ANALYSE")
+	}
+	if reports {
+		for i, t := range toks {
+			if t.text == ";" && t.kind == sqlx.TPunct {
+				next, all := classifyToks(toks[i+1:], stmt, o)
+				return max(k, next), all
+			}
+		}
+		return k, false
+	}
+	if words[0] == "SET" || words[0] == "RESET" {
+		// variables with a quoted name: SET "default_transaction_read_only"
+		for _, t := range toks {
+			if t.kind == sqlx.TQuotedIdent && liftReadOnly[strings.ToUpper(UnquoteIdent(t.text))] {
+				k = StmtWrite
+			}
+		}
+	}
+	for i, t := range toks {
+		// SELECT pg_catalog.pg_terminate_backend(…), "setval"(…)
+		if (t.kind == sqlx.TWord || t.kind == sqlx.TQuotedIdent) && i+1 < len(toks) && toks[i+1].text == "(" &&
+			sideEffectFuncs[strings.ToUpper(UnquoteIdent(t.text))] {
+			k = max(k, StmtWrite)
 		}
 	}
 	definer := words[0] == "CREATE" || words[0] == "ALTER" || words[0] == "GRANT" || words[0] == "REVOKE" || words[0] == "DENY"
@@ -187,10 +216,6 @@ func classify(stmt string, o *sqlx.Options) (_ StmtKind, unfiltered bool) {
 			continue // a qualified name or an alias
 		case w.text == "UPDATE" && w.prev == "FOR":
 			k = max(k, StmtWrite) // SELECT … FOR UPDATE takes row locks
-		case sideEffectFuncs[w.text]:
-			if w.next == "(" {
-				k = max(k, StmtWrite)
-			}
 		case o != nil && o.GoBatches && (w.text == "EXEC" || w.text == "EXECUTE"):
 			k = max(k, StmtWrite) // reserved in T-SQL: EXEC('…'), EXEC @p
 		case !w.verbLike():
@@ -250,8 +275,18 @@ var sideEffectFuncs = map[string]bool{
 	"DBLINK_EXEC": true, "DBLINK": true, "SET_CONFIG": true, "NEXTVAL": true, "SETVAL": true,
 	"PG_CREATE_LOGICAL_REPLICATION_SLOT": true, "PG_CREATE_PHYSICAL_REPLICATION_SLOT": true, "PG_DROP_REPLICATION_SLOT": true,
 	"GET_LOCK": true, "SYS_EXEC": true, "SYS_EVAL": true, "XP_CMDSHELL": true, "OPENROWSET": true, "OPENQUERY": true,
-	"LOAD_EXTENSION": true, "WRITEFILE": true,
+	"LOAD_EXTENSION": true, "WRITEFILE": true, "PG_NOTIFY": true, "PG_LOGICAL_EMIT_MESSAGE": true,
+	"PG_ADVISORY_LOCK_SHARED": true, "PG_ADVISORY_XACT_LOCK_SHARED": true, "PG_TRY_ADVISORY_LOCK_SHARED": true,
+	"PG_TRY_ADVISORY_XACT_LOCK": true, "PG_TRY_ADVISORY_XACT_LOCK_SHARED": true,
+	"PG_STAT_RESET": true, "PG_STAT_RESET_SHARED": true, "PG_STAT_RESET_SINGLE_TABLE_COUNTERS": true, "PG_STAT_STATEMENTS_RESET": true,
+	"PG_LOGICAL_SLOT_GET_CHANGES": true, "PG_LOGICAL_SLOT_GET_BINARY_CHANGES": true, "PG_REPLICATION_SLOT_ADVANCE": true,
+	"DBLINK_CONNECT": true, "DBLINK_SEND_QUERY": true, "DBLINK_OPEN": true,
 }
+
+// liftReadOnly are the settings of the read-only mode of a session or of
+// the server.
+var liftReadOnly = map[string]bool{"QUERY_ONLY": true, "DEFAULT_TRANSACTION_READ_ONLY": true, "TRANSACTION_READ_ONLY": true,
+	"TX_READ_ONLY": true, "READ_ONLY": true, "SUPER_READ_ONLY": true}
 
 // readPragmas take an argument but only report.
 var readPragmas = map[string]bool{"TABLE_INFO": true, "TABLE_XINFO": true, "INDEX_LIST": true, "INDEX_INFO": true,
@@ -278,7 +313,6 @@ type ctok struct {
 func classifyTokens(stmt string, o *sqlx.Options, level int) []ctok {
 	var out []ctok
 	depth := 0
-	mysql := o != nil && o.DashSpace // MySQL rules
 	for _, t := range sqlx.Tokens(stmt, o) {
 		txt := stmt[t.Start:t.End]
 		switch t.Kind {
@@ -295,13 +329,7 @@ func classifyTokens(stmt string, o *sqlx.Options, level int) []ctok {
 				depth = max(0, depth-1)
 			}
 		case sqlx.TComment:
-			inner, ok := strings.CutPrefix(txt, "/*!")
-			if !ok {
-				inner, ok = strings.CutPrefix(txt, "/*M!")
-			}
-			if ok && mysql && level < 4 {
-				inner = strings.TrimSuffix(inner, "*/")
-				inner = strings.TrimLeft(inner, "0123456789") // version
+			if inner, ok := sqlx.ExecutableComment(txt, o); ok && level < 4 {
 				for _, x := range classifyTokens(inner, o, level+1) {
 					x.depth += depth
 					out = append(out, x)
@@ -312,6 +340,9 @@ func classifyTokens(stmt string, o *sqlx.Options, level int) []ctok {
 			// MySQL system variables: @@global.x
 			if u := strings.ToUpper(txt); strings.HasPrefix(u, "@@GLOBAL") || strings.HasPrefix(u, "@@PERSIST") {
 				out = append(out, ctok{"GLOBAL", sqlx.TWord, depth})
+				continue
+			} else if name, ok := strings.CutPrefix(u, "@@"); ok && name != "" {
+				out = append(out, ctok{name, sqlx.TWord, depth}) // @@read_only
 				continue
 			}
 		}
@@ -376,15 +407,28 @@ func classifyFirst(words []string, ws []cword, stmt string) StmtKind {
 		return StmtRead
 	case "SET", "USE", "RESET":
 		for i, w := range words {
+			if liftReadOnly[w] {
+				return StmtWrite
+			}
 			switch w {
-			case "GLOBAL", "PERSIST", "PERSIST_ONLY", "PASSWORD", "QUERY_ONLY", "DEFAULT_TRANSACTION_READ_ONLY",
-				"TRANSACTION_READ_ONLY", "TX_READ_ONLY", "READ_ONLY", "SUPER_READ_ONLY", "AUTHORIZATION", "IDENTITY_INSERT":
-				return StmtWrite // server-wide settings or lifting read-only mode
+			case "GLOBAL", "PERSIST", "PERSIST_ONLY", "PASSWORD", "AUTHORIZATION", "IDENTITY_INSERT":
+				return StmtWrite // server-wide settings
 			case "READ":
 				if i+1 < len(words) && words[i+1] == "WRITE" {
 					return StmtWrite
 				}
 			}
+		}
+		if len(words) > 1 && words[0] == "RESET" {
+			switch words[1] {
+			case "MASTER", "BINARY", "REPLICA", "SLAVE": // MySQL: binary logs, replication
+				return StmtDestructive
+			case "QUERY", "CLUSTER": // MariaDB's query cache, CockroachDB's cluster settings
+				return StmtWrite
+			}
+		}
+		if len(words) == 2 && words[0] == "RESET" && words[1] == "ALL" {
+			return StmtWrite // the read-only mode too
 		}
 		if len(words) > 1 && (words[1] == "TRANSACTION" || words[1] == "SESSION" && has("CHARACTERISTICS")) {
 			return StmtTx

@@ -288,7 +288,7 @@ func (c *Catalog) qualify(ddl string, ref db.ObjectRef, kind string) string {
 		ddl = ddl[:i] + kind + " " + full + ddl[i+len(kind)+1+len(q):]
 	}
 	if kind == "TABLE" {
-		ddl = refRx.ReplaceAllString(ddl, "REFERENCES "+c.D.QuoteAlways(ref.Schema)+".$1 (")
+		ddl = c.qualifyReferences(ddl, ref.Schema)
 	}
 	return ddl
 }
@@ -340,7 +340,24 @@ func (c *Catalog) qualifyTrigger(ddl, schema string) string {
 	return ddl
 }
 
-var refRx = regexp.MustCompile("REFERENCES (`[^`]+`) \\(")
+// qualifyReferences adds the schema to the foreign key targets of a SHOW
+// CREATE TABLE that have none.
+func (c *Catalog) qualifyReferences(ddl, schema string) string {
+	var b strings.Builder
+	last, prev := 0, ""
+	toks := sqlx.Tokens(ddl, &lexOptions)
+	for i, t := range toks {
+		if t.Kind == sqlx.TSpace {
+			continue
+		}
+		if t.Kind == sqlx.TQuotedIdent && prev == "REFERENCES" && !(i+1 < len(toks) && ddl[toks[i+1].Start:toks[i+1].End] == ".") {
+			b.WriteString(ddl[last:t.Start] + c.D.QuoteAlways(schema) + ".")
+			last = t.Start
+		}
+		prev = ddl[t.Start:t.End]
+	}
+	return b.String() + ddl[last:]
+}
 
 // showCreate runs SHOW CREATE <kind> and returns the column holding the DDL.
 func (c *Catalog) showCreate(ctx context.Context, kind string, ref db.ObjectRef) (string, error) {

@@ -324,14 +324,6 @@ func (c *conn) Subscribe(ctx context.Context, schema string, subjects []string, 
 	if len(subjects) == 0 {
 		return errors.New("type a channel or a pattern")
 	}
-	var chans, patterns []string
-	for _, s := range subjects {
-		if hasGlob(s) {
-			patterns = append(patterns, s)
-		} else {
-			chans = append(chans, s)
-		}
-	}
 	cl, err := c.clientFor(schema)
 	if err != nil {
 		return err
@@ -355,7 +347,18 @@ func (c *conn) Subscribe(ctx context.Context, schema string, subjects []string, 
 	defer cancel()
 	msgs := make(chan db.Message, 1000)
 	errs := make(chan error, len(nodes))
-	for _, n := range nodes {
+	for i, n := range nodes {
+		var chans, patterns []string
+		for _, s := range subjects {
+			switch {
+			case i > 0 && !strings.HasPrefix(s, "__key"):
+				// published messages reach every node: one is enough
+			case hasGlob(s):
+				patterns = append(patterns, s)
+			default:
+				chans = append(chans, s)
+			}
+		}
 		ps := n.Subscribe(ctx)
 		defer ps.Close()
 		if len(chans) > 0 {

@@ -38,6 +38,7 @@ type PipelineTab struct {
 	sel    int
 
 	sess     db.Session
+	closed   bool
 	gen      int
 	editVer  int // stage texts changed (debounced preview)
 	lastEdit time.Time
@@ -123,7 +124,10 @@ func (t *PipelineTab) Disconnected() {
 	t.running = false
 }
 
-func (t *PipelineTab) Dispose() { t.Disconnected() }
+func (t *PipelineTab) Dispose() {
+	t.closed = true
+	t.Disconnected()
+}
 
 // stageText is the stage document of a stage.
 func (s *pipeStage) stageText() string {
@@ -200,7 +204,13 @@ func (t *PipelineTab) preview() {
 				return err
 			}()
 			a.post(func() {
-				t.sess = sess
+				switch {
+				case sess == nil || sess == t.sess:
+				case t.sess == nil && !t.closed && cs.conn == conn:
+					t.sess = sess
+				default: // closed, disconnected, or another preview opened one
+					go sess.Close()
+				}
 				if gen != t.gen {
 					return
 				}

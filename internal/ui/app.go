@@ -26,6 +26,7 @@ import (
 
 	"github.com/twoojoo/lumino/internal/notify"
 	"github.com/twoojoo/lumino/internal/prefs"
+	"github.com/twoojoo/lumino/internal/secrets"
 )
 
 // Options configure the UI.
@@ -220,6 +221,26 @@ func (a *App) post(f func()) {
 	a.invalidate()
 }
 
+// await runs fn, which may wait for the system keyring (locked: until the user
+// types its password), in background and then on the UI goroutine: at once
+// when fn is quick.
+func (a *App) await(fn, then func()) {
+	done := make(chan struct{})
+	go func() {
+		fn()
+		close(done)
+	}()
+	select {
+	case <-done:
+		then()
+	case <-time.After(100 * time.Millisecond):
+		go func() {
+			<-done
+			a.post(then)
+		}()
+	}
+}
+
 func (a *App) drain() {
 	a.inboxMx.Lock()
 	q := a.inbox
@@ -251,6 +272,7 @@ func (a *App) shutdown() {
 	case <-time.After(5 * time.Second):
 		slog.Warn("shutdown: connections still closing, exiting anyway")
 	}
+	secrets.Flush(3 * time.Second)
 }
 
 // flash shows a status message.

@@ -353,3 +353,61 @@ func TestFormsMongoURL(t *testing.T) {
 		t.Fatalf("postgres: %v", err)
 	}
 }
+
+// Renaming a connection with an SSH password must not close it.
+func TestFormsRegressRenameKeepsConnection(t *testing.T) {
+	secrets.UseMock()
+	p := &prefs.Prefs{}
+	p.PutConn(db.Config{ID: "h1", Driver: "postgres", Name: "x", Host: "db", User: "u", SavePassword: true,
+		SSH: &db.SSHConfig{Host: "bastion", User: "me", Auth: "password", Secret: "ssh-pw"}})
+	_ = secrets.Set("h1", secrets.SSH, "ssh-pw", true)
+	old, _ := p.Conn("h1")
+	d := newTestConnDialog(t, &App{prefs: p}, "postgres", "h1")
+	d.load(old)
+	d.name.SetText("renamed")
+	c, err := d.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SSH.Secret != "ssh-pw" {
+		t.Fatalf("SSH password not loaded: %q", c.SSH.Secret)
+	}
+	if connChanged(old, &c) {
+		t.Fatal("a new name closes the connection")
+	}
+	c.SSH.Host = "other"
+	if !connChanged(old, &c) {
+		t.Fatal("another SSH host keeps the connection")
+	}
+}
+
+// An SSH password cleared in the form is forgotten.
+func TestFormsRegressSSHSecret(t *testing.T) {
+	secrets.UseMock()
+	cfg := db.Config{ID: "h2", Driver: "postgres", Name: "x", Host: "db", User: "u", SavePassword: true,
+		SSH: &db.SSHConfig{Host: "bastion", User: "me", Auth: "password"}}
+	_ = secrets.Set("h2", secrets.SSH, "old", true)
+	d := newTestConnDialog(t, nil, "postgres", "h2")
+	d.load(&cfg)
+	d.sshSecret.SetText("")
+	c, _ := d.config()
+	_ = d.storeSecrets(&c)
+	if s, ok := secrets.Get("h2", secrets.SSH); ok {
+		t.Fatalf("cleared SSH password still stored: %q", s)
+	}
+}
+
+// Text typed and Enter can come in the same frame: the choice is among the
+// items that match the text, not the ones listed before.
+func TestPickerEnterRightAfterTyping(t *testing.T) {
+	p := newPicker(nil, "", []string{"Drop schema", "Export"}, false, nil)
+	p.refilter()
+	p.editor.SetText("exp")
+	if _, val, ok := p.resolve(); !ok || val != "Export" {
+		t.Fatalf("picked %q", val)
+	}
+	p.editor.SetText("nothing")
+	if _, val, ok := p.resolve(); ok {
+		t.Fatalf("picked %q", val)
+	}
+}

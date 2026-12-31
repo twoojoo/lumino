@@ -93,6 +93,7 @@ func (p *Picker) pick(gtx C) {
 
 // resolve returns the chosen item index (-1 for free text) and label.
 func (p *Picker) resolve() (idx int, val string, ok bool) {
+	p.refilter() // text typed in this frame
 	raw := strings.TrimSpace(p.editor.Text())
 	switch {
 	case p.allowFree && raw != "" && p.exact != nil && p.exact(raw):

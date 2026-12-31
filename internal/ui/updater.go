@@ -77,7 +77,7 @@ func (a *App) checkUpdates(manual bool) {
 			default:
 				a.upd.rel, a.upd.plan, a.upd.err = rel, plan, ""
 				if manual {
-					a.overlay = newUpdateDialog(a)
+					a.pushOverlay(newUpdateDialog(a))
 				}
 			}
 		})
@@ -140,11 +140,23 @@ func (d *UpdateDialog) openPage() {
 
 func (d *UpdateDialog) restart() {
 	a := d.app
-	a.shutdown()
-	if err := update.Restart(a.upd.plan); err != nil {
+	d.done = true
+	a.requestClose(func() {
+		a.shutdown()
+		err := update.Restart(a.upd.plan)
+		if err == nil {
+			return
+		}
+		// still here: with the saved tabs and no connection
+		for id, cs := range a.conns {
+			if cs.status != stIdle {
+				a.disconnect(id)
+			}
+		}
+		a.tabs, a.tabIdx = nil, 0
+		a.restoreTabs()
 		a.flash("Updated — "+err.Error(), false)
-		d.done = true
-	}
+	})
 }
 
 func mb(n int64) string { return fmt.Sprintf("%.1f MB", float64(n)/(1<<20)) }

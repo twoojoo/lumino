@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"gioui.org/layout"
@@ -74,27 +75,57 @@ func (t *WatchTab) start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.cancel, t.err, t.open = cancel, nil, false
 	ref, pipe := t.ref, t.filter.Text()
+	type change struct {
+		row db.Row
+		doc db.Document
+	}
+	var mx sync.Mutex
+	var buf []change
+	flush := func() {
+		mx.Lock()
+		l := buf
+		buf = nil
+		mx.Unlock()
+		if ctx.Err() != nil || t.paused || len(l) == 0 {
+			return
+		}
+		rows, docs := make([]db.Row, 0, len(l)+len(t.rs.rows)), make([]db.Document, 0, len(l)+len(t.rs.rows))
+		for _, c := range slices.Backward(l) { // newest first
+			rows, docs = append(rows, c.row), append(docs, c.doc)
+		}
+		t.rs.rows, t.rs.docs = append(rows, t.rs.rows...), append(docs, t.rs.docs...)
+		if g := t.grid; t.rs.sortCol < 0 { // the same rows stay selected and visible
+			g.sel.r0 += len(l)
+			g.sel.r1 += len(l)
+			if g.scrollY > 0 {
+				g.scrollY += len(l) * g.rowH
+			}
+		}
+		if len(t.rs.rows) > maxEvents {
+			t.rs.rows, t.rs.docs = t.rs.rows[:maxEvents], t.rs.docs[:maxEvents]
+			if s := t.grid.sel.norm(); s.r1 >= maxEvents {
+				t.grid.hasSel = false
+			}
+		}
+		t.rs.resort()
+		t.grid.validate()
+	}
 	go func() {
-		err := tools.Watch(ctx, ref, pipe, func() { a.post(func() { t.open = true }) }, func(ev db.ChangeEvent) {
-			at := time.Now()
-			a.post(func() {
-				if t.paused {
-					return
-				}
-				row := db.Row{at.Format("15:04:05.000"), ev.Op, ev.Key, ev.Fields, ev.NS}
-				t.rs.rows = append([]db.Row{row}, t.rs.rows...) // newest first
-				t.rs.docs = append([]db.Document{db.NodeDocument(ev.Doc)}, t.rs.docs...)
-				if len(t.rs.rows) > maxEvents {
-					t.rs.rows, t.rs.docs = t.rs.rows[:maxEvents], t.rs.docs[:maxEvents]
-				}
-				t.rs.resort()
-			})
+		err := tools.Watch(ctx, ref, pipe, func() { a.post(func() { t.open = ctx.Err() == nil }) }, func(ev db.ChangeEvent) {
+			mx.Lock()
+			defer mx.Unlock()
+			if buf = append(buf, change{db.Row{time.Now().Format("15:04:05.000"), ev.Op, ev.Key, ev.Fields, ev.NS}, db.NodeDocument(ev.Doc)}); len(buf) > maxEvents {
+				buf = append([]change(nil), buf[len(buf)-maxEvents:]...)
+			} else if len(buf) == 1 {
+				time.AfterFunc(80*time.Millisecond, func() { a.post(flush) })
+			}
 		})
 		a.post(func() {
-			if t.cancel != nil {
-				t.cancel()
-				t.cancel = nil
+			if ctx.Err() != nil { // stopped, maybe started again
+				return
 			}
+			flush()
+			t.stop()
 			t.err = err
 		})
 	}()
@@ -105,6 +136,7 @@ func (t *WatchTab) stop() {
 		t.cancel()
 		t.cancel = nil
 	}
+	t.open = false
 }
 
 func (t *WatchTab) Title() string {

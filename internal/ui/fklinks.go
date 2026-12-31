@@ -29,7 +29,7 @@ func (t *TableTab) fkFilter(r int, fk db.ForeignKey) (_ string, ok bool) {
 		cond = lang.AndFilter(cond, lang.EqualsFilter(fk.RefColumns[i], v, t.column(c).Kind))
 	}
 	// the filter is one line: the value would change
-	return cond, !strings.Contains(cond, "\n")
+	return cond, !strings.ContainsAny(cond, "\r\n")
 }
 
 // fksAt are the foreign keys of column c that row r references a row with.

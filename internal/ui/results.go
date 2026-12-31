@@ -253,8 +253,14 @@ func (r *resultSet) closeCursor() {
 
 // detach marks the cursor closed by a later statement on the session.
 func (r *resultSet) detach() {
+	r.interrupt("cursor closed by a later statement (re-run to fetch more)")
+}
+
+// interrupt is detach telling why the rest of the rows can't be fetched: a
+// closed cursor just ends, the rows loaded would pass for all of them.
+func (r *resultSet) interrupt(why string) {
 	if r.more {
-		r.partial = "cursor closed by a later statement (re-run to fetch more)"
+		r.partial = why
 	}
 	r.more = false
 	r.res = nil

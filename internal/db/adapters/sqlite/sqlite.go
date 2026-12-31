@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -121,10 +122,23 @@ func TimeText(t time.Time, k db.Kind) string {
 	return s
 }
 
-// Literal renders times like TimeText.
+// Literal renders times like TimeText. Text is always quoted, also numbers:
+// columns convert it as declared, and one without a type keeps '2' and 2
+// apart.
 func (d *Dialect) Literal(v any, k db.Kind) string {
-	if t, ok := v.(time.Time); ok {
-		return d.QuoteString(TimeText(t, k))
+	switch x := v.(type) {
+	case time.Time:
+		return d.QuoteString(TimeText(x, k))
+	case string:
+		return d.QuoteString(x)
+	case float64:
+		// 'Inf' would be a text
+		if math.IsInf(x, 1) {
+			return "9e999"
+		}
+		if math.IsInf(x, -1) {
+			return "-9e999"
+		}
 	}
 	return d.BaseDialect.Literal(v, k)
 }
@@ -159,7 +173,7 @@ func (d *Dialect) BuildChange(ref db.ObjectRef, ch db.Change, literal bool) (str
 				conds[i] = col + " IS NULL"
 				continue
 			}
-			if _, ok := cv.Value.(time.Time); ok {
+			if isTime(cv) {
 				conds[i] = "(" + col + " = " + val(cv) + " OR julianday(" + col + ") = julianday(" + val(cv) + "))"
 				continue
 			}
@@ -187,6 +201,19 @@ func (d *Dialect) BuildChange(ref db.ObjectRef, ch db.Change, literal bool) (str
 		return fmt.Sprintf("UPDATE %s SET %s WHERE %s", table, set, where()), args
 	}
 	return fmt.Sprintf("DELETE FROM %s WHERE %s", table, where()), args
+}
+
+// isTime reports whether a key value is a date or time: also as text, when
+// it has an offset (see convert).
+func isTime(cv db.ColValue) bool {
+	switch x := cv.Value.(type) {
+	case time.Time:
+		return true
+	case string:
+		_, err := time.Parse("2006-01-02 15:04:05-07:00", x)
+		return err == nil && (cv.Kind == db.KindDate || cv.Kind == db.KindTimestamp)
+	}
+	return false
 }
 
 // KindOf applies SQLite's type affinity rules to a declared type.
@@ -340,11 +367,12 @@ func (d Driver) Open(ctx context.Context, cfg *db.Config) (db.Conn, error) {
 	return c, nil
 }
 
-// convert keeps text in typed columns readable: values stored with another
-// type than the declared one are returned as they are.
+// convert keeps the UTC offset of a date and time that has one: the kinds of
+// SQLite's columns have none, and it would not be shown or exported. Values
+// stored with another type than the declared one are returned as they are.
 func convert(col *db.Column, v any) any {
-	if b, ok := v.([]byte); ok && col.Kind != db.KindBytes && col.Kind != db.KindOther {
-		return string(b)
+	if t, ok := v.(time.Time); ok && t.Location() != time.UTC {
+		return TimeText(t, col.Kind)
 	}
 	return v
 }
@@ -738,7 +766,9 @@ func generatedExpr(sqlText, col string) string {
 }
 
 func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
-	main, err := sqlbase.One(ctx, c.db, "SELECT sql FROM "+c.master(ref.Schema)+" WHERE name = ? COLLATE NOCASE AND type IN ('table','view','index','trigger')", ref.Name)
+	// a trigger can have the name of a table
+	main, err := sqlbase.One(ctx, c.db, "SELECT sql FROM "+c.master(ref.Schema)+" WHERE name = ? COLLATE NOCASE AND type IN ('table','view','index','trigger')"+
+		" ORDER BY type = ? DESC, type = 'trigger'", ref.Name, string(ref.Type))
 	if err != nil {
 		return "", mapError(err)
 	}

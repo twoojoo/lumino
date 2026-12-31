@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -45,6 +46,8 @@ type chatItem struct {
 	running  bool
 	prop     *ai.Proposal
 	connID   string // where the proposal was made
+	catalog  string
+	schema   string
 	state    int
 	result   string
 	expanded bool
@@ -76,6 +79,8 @@ type AIPanel struct {
 	running bool
 	cancel  context.CancelFunc
 	runSeq  int      // events of older runs (stopped, new chat, other context) are dropped
+	noKeys  bool     // the keyring didn't give the API keys yet
+	ask     func()   // question waiting for them
 	notes   []string // results of approved actions, sent with the next message
 	attach  bool
 
@@ -91,10 +96,23 @@ var suggestions = [4]string{
 }
 
 func newAIPanel(a *App) *AIPanel {
-	p := AIPanel{app: a, cfg: ai.LoadConfig(), attach: true}
+	p := AIPanel{app: a, cfg: ai.ReadConfig(), attach: true, noKeys: true}
 	p.list.Axis = layout.Vertical
 	p.list.ScrollToEnd = true
 	p.input.Submit = true
+	var keys map[string]string
+	ids := p.cfg.KeyIDs()
+	a.await(func() { keys = ai.LoadKeys(ids) }, func() {
+		p.noKeys = false
+		p.cfg.SetKeys(keys)
+		if s, ok := a.overlay.(*AISettings); ok && s.apiKey.Text() == "" {
+			s.apiKey.SetText(p.cfg.Providers[s.sel].APIKey)
+		}
+		if ask := p.ask; ask != nil {
+			p.ask = nil
+			ask()
+		}
+	})
 	return &p
 }
 
@@ -193,6 +211,11 @@ func (p *AIPanel) sendTo(connID, text string) {
 		a.connect(id, func(*connState) { p.sendTo(id, text) })
 		return
 	}
+	if p.noKeys {
+		p.ask = func() { p.sendTo(connID, text) }
+		a.flash("Waiting for the system keyring…", false)
+		return
+	}
 	prov, model, err := p.cfg.Build()
 	if err != nil {
 		p.add(&chatItem{kind: chatError, text: err.Error() + " — open settings (gear icon)."})
@@ -213,6 +236,17 @@ func (p *AIPanel) sendTo(connID, text string) {
 	}
 	p.input.SetText("")
 	p.running = true
+	catalog := ""
+	switch t := a.activeTab().(type) {
+	case *ConsoleTab:
+		if t.connID == cs.id {
+			catalog = t.catalog
+		}
+	case *TableTab:
+		if t.connID == cs.id {
+			catalog = t.ref.Catalog
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	p.runSeq++
@@ -221,7 +255,7 @@ func (p *AIPanel) sendTo(connID, text string) {
 		a.post(func() {
 			if seq == p.runSeq {
 				if e.Kind == ai.EvProposal {
-					p.add(&chatItem{kind: chatProposal, prop: e.Proposal, connID: connID})
+					p.add(&chatItem{kind: chatProposal, prop: e.Proposal, connID: connID, catalog: catalog, schema: ci.Schema})
 					return
 				}
 				p.onEvent(e)
@@ -285,7 +319,14 @@ func (p *AIPanel) insert(it *chatItem) {
 		a.flash("The connection of this proposal was deleted", true)
 		return
 	}
-	a.insertInConsole(it.connID, it.prop.SQL, "")
+	// never in a console on another schema: the same names may exist there
+	cs := a.connState(it.connID)
+	t, ok := a.activeTab().(*ConsoleTab)
+	if ok && t.connID == it.connID && (it.schema == "" || t.catalog == it.catalog && cmp.Or(t.schema, cs.defaultSchema(t.catalog)) == it.schema) {
+		a.insertInConsole(it.connID, it.prop.SQL, "")
+	} else {
+		a.newConsoleIn(it.connID, it.catalog, it.schema, cs.language().Terminate(it.prop.SQL)+"\n")
+	}
 	it.state = propDone
 	p.notes = append(p.notes, "the user inserted your proposed SQL in the console (not necessarily executed)")
 }
@@ -701,6 +742,7 @@ type AISettings struct {
 	ctxOn     bool
 	queriesOn bool
 	connID    string
+	gen       int // of the list of models
 	provBtns  map[string]*widget.Clickable
 	modelBtn  []widget.Clickable
 	list      widget.List
@@ -746,7 +788,8 @@ func (s *AISettings) load(id string) {
 	s.model.SetText(m)
 	s.baseURL.SetText(u)
 	s.apiKey.SetText(pc.APIKey)
-	s.models, s.err = nil, ""
+	s.models, s.err, s.loading = nil, "", false
+	s.gen++ // the models being listed are of another provider
 }
 
 func (s *AISettings) current() (ai.Preset, ai.ProviderConfig) {
@@ -775,12 +818,17 @@ func (s *AISettings) fetchModels() {
 		return
 	}
 	s.loading, s.err = true, ""
+	s.gen++
+	gen := s.gen
 	a := s.app
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		mm, err := prov.Models(ctx)
 		a.post(func() {
+			if gen != s.gen {
+				return
+			}
 			s.loading = false
 			if err != nil {
 				s.err = "could not list models: " + err.Error()
@@ -827,12 +875,18 @@ func (s *AISettings) Layout(gtx C) D {
 		if s.connID != "" {
 			cfg.SetConnectionEnabled(s.connID, s.ctxOn)
 		}
-		if err := cfg.Save(); err != nil {
+		if keys, err := cfg.SaveFile(); err != nil {
 			s.err = err.Error()
 		} else {
-			s.done = true
 			gtx.Execute(key.FocusCmd{})
-			a.flash("Assistant settings saved ("+ai.ConfigPath()+")", false)
+			a.await(func() { err = keys() }, func() {
+				if err != nil {
+					s.err = "Keyring: " + err.Error()
+					return
+				}
+				s.done = true
+				a.flash("Assistant settings saved ("+ai.ConfigPath()+")", false)
+			})
 		}
 	}
 	if len(s.modelBtn) < len(s.models) {

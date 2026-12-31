@@ -72,6 +72,8 @@ type BaseDialect struct {
 	TimeLit func(t time.Time, k Kind) string
 	// StringBackslash: backslashes in string literals must be doubled (MySQL).
 	StringBackslash bool
+	// IdentBackslash: the same in quoted identifiers (ClickHouse).
+	IdentBackslash bool
 	// QualifyCatalog includes the catalog in qualified names.
 	QualifyCatalog bool
 	// ValueExpr wraps the placeholder or literal of an edited value of
@@ -157,6 +159,9 @@ func (d *BaseDialect) Quote(ident string) string {
 // QuoteAlways quotes ident unconditionally.
 func (d *BaseDialect) QuoteAlways(ident string) string {
 	r := d.QuoteR
+	if d.IdentBackslash {
+		ident = strings.ReplaceAll(ident, `\`, `\\`)
+	}
 	return d.QuoteL + strings.ReplaceAll(ident, r, r+r) + r
 }
 
@@ -193,6 +198,9 @@ func (d *BaseDialect) SelectAll(ref ObjectRef, where, orderBy string) string {
 		b.WriteString(w)
 	}
 	if o := strings.TrimSpace(orderBy); o != "" {
+		if sqlx.EndsInLineComment(b.String(), &d.LexOpts) {
+			b.WriteByte('\n')
+		}
 		b.WriteString(" ORDER BY ")
 		b.WriteString(o)
 	}

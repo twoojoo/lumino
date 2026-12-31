@@ -40,6 +40,7 @@ type ConsoleTab struct {
 	disposed bool
 	manual   bool // manual transactions
 	txActive bool
+	schemaTx bool // the schema was chosen in the open transaction: a rollback may undo it
 
 	running   bool
 	runGen    int
@@ -267,7 +268,7 @@ func (t *ConsoleTab) closeSession() {
 			s.Close()
 		}()
 	}
-	t.txActive = false
+	t.txActive, t.schemaTx = false, false
 }
 
 func (t *ConsoleTab) current() *resultSet {
@@ -646,13 +647,15 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 	}
 	t.results, t.resIdx = nil, 0
 	t.grid.SetModel(nil)
+	manual := t.manual // as it was checked, whatever is chosen while the session opens
 	t.withSession(func(s db.Session) {
 		if gen != t.runGen {
 			return
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		t.cancelRun = cancel
-		manual := t.manual && t.hasTx()
+		manual := manual && t.hasTx()
+		schemaTx := t.schemaTx
 		fetch := a.prefs.Fetch()
 		connID := t.connID
 		schema := t.schema
@@ -681,12 +684,23 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 				}
 				last := i == len(stmts)-1
 				rs := &resultSet{sql: st.Text, stmtStart: st.Start, bufVer: bufVer, sortCol: -1, affected: -1, started: time.Now(), gen: gen}
+				var beginErr error
+				if manual && i > 0 && !s.TxActive() && lang.Classify(st.Text) != db.StmtTx {
+					// the statement before ended the transaction (COMMIT, a DDL of MySQL)
+					beginErr = s.Begin(ctx)
+				}
 				a.post(func() {
 					if gen == t.runGen {
 						t.runStmt = st.Text
 					}
 				})
-				res, err := s.Execute(ctx, st.Text)
+				var res db.Result
+				err := beginErr
+				if err != nil {
+					err = fmt.Errorf("not run, the manual transaction can't be opened again: %w", err)
+				} else {
+					res, err = s.Execute(ctx, st.Text)
+				}
 				rs.elapsed = time.Since(rs.started)
 				if err == nil && res.Columns() != nil {
 					rs.isQuery, rs.cols = true, res.Columns()
@@ -708,6 +722,12 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 				} else if err == nil {
 					rs.affected = res.RowsAffected()
 					res.Close()
+				}
+				if schemaTx && !s.TxActive() {
+					schemaTx = false
+					if e := s.SetCurrentSchema(ctx, schema); e != nil && err == nil {
+						err = fmt.Errorf("the statement ran, but the schema %s can't be set again after the transaction: %w", schema, e)
+					}
 				}
 				rs.err = err
 				if res != nil {
@@ -735,7 +755,7 @@ func (t *ConsoleTab) execute(stmts []sqlx.Statement) {
 					return
 				}
 				t.running, t.cancelRun = false, nil
-				t.txActive = tx
+				t.txActive, t.schemaTx = tx, t.schemaTx && tx
 				if ddl {
 					t.cs().refreshAll()
 				}
@@ -866,6 +886,10 @@ func (t *ConsoleTab) commit(rollback bool) {
 	}
 	a := t.a
 	a.flash(verb+"…", false)
+	if t.txActive {
+		t.interrupt("cursor closed by the " + strings.ToLower(verb) + " (re-run to fetch more)")
+	}
+	schema, schemaTx := t.schema, t.schemaTx
 	go func() {
 		var err error
 		if rollback {
@@ -874,9 +898,15 @@ func (t *ConsoleTab) commit(rollback bool) {
 			err = s.Commit(context.Background())
 		}
 		active := s.TxActive()
+		if schemaTx && !active {
+			if e := s.SetCurrentSchema(context.Background(), schema); e != nil && err == nil {
+				err = fmt.Errorf("done, but the schema %s can't be set again: %w", schema, e)
+			}
+		}
 		a.post(func() {
 			if t.sess == s {
 				t.txActive = active // also after a failed COMMIT (the server may have ended it)
+				t.schemaTx = t.schemaTx && active
 			}
 			if err != nil {
 				t.log(true, "%s: %v", strings.ToUpper(verb), err)
@@ -901,13 +931,20 @@ func (t *ConsoleTab) setManual(on bool) {
 	t.a.scheduleSave()
 }
 
+// interrupt marks the results whose cursor is about to be closed.
+func (t *ConsoleTab) interrupt(why string) {
+	for _, rs := range t.results {
+		rs.interrupt(why)
+	}
+}
+
 // pickSchema changes the session schema.
 func (t *ConsoleTab) pickSchema() {
 	a := t.a
 	a.connect(t.connID, func(cs *connState) {
-		list, ok := cs.schemas[""]
+		list, ok := cs.schemas[t.catalog]
 		if !ok {
-			cs.loadSchemas("")
+			cs.loadSchemas(t.catalog)
 			a.flash("Loading schemas…", false)
 			return
 		}
@@ -916,12 +953,23 @@ func (t *ConsoleTab) pickSchema() {
 			names = append(names, s.Name)
 		}
 		p := newPicker(a, "Schema of this console", names, false, func(name string) {
+			if t.opening || t.running {
+				// the session wouldn't be where the console says
+				a.flash("Schema not changed: wait for the running statement", true)
+				return
+			}
+			old := t.schema
 			t.schema = name
 			if s := t.sess; s != nil {
+				t.interrupt("cursor closed by the change of schema (re-run to fetch more)")
+				t.schemaTx = t.schemaTx || t.txActive
 				go func() {
 					err := s.SetCurrentSchema(context.Background(), name)
 					a.post(func() {
 						if err != nil && !errors.Is(err, db.ErrNotSupported) {
+							if t.sess == s && t.schema == name {
+								t.schema = old
+							}
 							a.flash("Set schema: "+err.Error(), true)
 						} else if errors.Is(err, db.ErrNotSupported) {
 							a.flash("This database has no session schema: qualify names (completion uses "+name+")", false)
@@ -1062,7 +1110,7 @@ func (t *ConsoleTab) handleButtons(gtx C) {
 	if t.exportBtn.Clicked(gtx) {
 		if rs := t.current(); rs != nil && rs.isQuery {
 			ed := newExportDialog(a, t.connID, rs, nil)
-			ed.schema = t.schema
+			ed.schema, ed.catalog = t.schema, t.catalog
 			a.overlay = ed
 		}
 	}
@@ -1446,7 +1494,7 @@ func (t *ConsoleTab) gridMenu(at image.Point) {
 		&menuItem{icon: icDescribe, label: "Show row", hint: "Space", action: func() { t.value.showRow() }},
 		&menuItem{icon: icExport, label: "Export…", action: func() {
 			ed := newExportDialog(a, t.connID, rs, nil)
-			ed.schema = t.schema
+			ed.schema, ed.catalog = t.schema, t.catalog
 			a.overlay = ed
 		}},
 	)

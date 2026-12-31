@@ -124,6 +124,33 @@ func (t *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if kind != db.ConfigLog { // a copy of another one stays a copy
+		si, err := t.c.stream(ctx, t.c.LogOf(kind, ref.Name))
+		if err != nil {
+			return "", err
+		}
+		raw, err := parseConfig(string(si.Raw))
+		if err != nil {
+			return "", err
+		}
+		if raw["mirror"] != nil || raw["sources"] != nil {
+			if kind == db.ConfigBlobs { // only the stream tells it
+				return t.DDL(ctx, db.ObjectRef{Name: t.c.LogOf(kind, ref.Name), Type: db.ObjStream})
+			}
+			cfg, err := settingsOf(kind, si)
+			if err != nil {
+				return "", err
+			}
+			for _, k := range []string{"mirror", "sources"} {
+				if raw[k] != nil {
+					cfg[k] = raw[k]
+				}
+			}
+			if info.Config, err = showConfig(cfg); err != nil {
+				return "", err
+			}
+		}
+	}
 	what := map[string]string{db.ConfigLog: "stream", db.ConfigKeys: "kv", db.ConfigBlobs: "object"}[kind]
 	if strings.Contains(info.Config, "'") { // quoted on a line
 		line, err := compact(info.Config)

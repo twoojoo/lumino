@@ -290,6 +290,15 @@ func (u *UsersDialog) load() {
 	})
 }
 
+// reopen shows the dialog again after a statement, behind the one that may
+// have been opened meanwhile.
+func (u *UsersDialog) reopen() {
+	u.load()
+	if u.app.overlay != u {
+		u.app.pushOverlay(u)
+	}
+}
+
 func (u *UsersDialog) selected() (string, bool) {
 	sel, ok := u.grid.Selection()
 	if !ok || sel.r1 >= len(u.users) {
@@ -303,7 +312,7 @@ func (u *UsersDialog) Layout(gtx C) D {
 	a, th := u.app, u.app.th
 	dl, _ := a.connState(u.connID).docLanguage()
 	ref := db.ObjectRef{Schema: u.dbName}
-	reopen := func() { u.load(); a.overlay = u }
+	reopen := u.reopen
 	if u.closeBtn.Clicked(gtx) || u.d.close.Clicked(gtx) {
 		u.done = true
 	}

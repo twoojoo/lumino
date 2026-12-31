@@ -163,8 +163,10 @@ func (sp *splitter) run() []Statement {
 		}
 		lineStart = false
 		if t.Kind == TComment && start < 0 {
-			i++
-			continue
+			if _, run := ExecutableComment(sp.s[t.Start:t.End], sp.o); !run {
+				i++
+				continue
+			}
 		}
 		if start < 0 {
 			start = t.Start
@@ -172,11 +174,17 @@ func (sp *splitter) run() []Statement {
 		text := sp.s[t.Start:t.End]
 		if t.Kind == TWord {
 			up := strings.ToUpper(text)
-			if len(words) < 64 {
+			known := true
+			switch {
+			case len(words) < 64:
 				words = append(words, up)
-				if !block && sp.o.BlockStart != nil && sp.o.BlockStart(words) {
-					block = true
-				}
+			case words[0] == "CREATE": // a long header: its start and the last two words
+				words[62], words[63] = words[63], up
+			default:
+				known = false
+			}
+			if known && !block && sp.o.BlockStart != nil && sp.o.BlockStart(words) {
+				block = true
 			}
 			// Firebird SET TERM x ;
 			if sp.o.SetTerm && len(words) == 2 && words[0] == "SET" && words[1] == "TERM" {
@@ -295,12 +303,20 @@ func StatementAt(stmts []Statement, script string, p int) int {
 }
 
 // Words returns the leading words of a statement (upper case, skipping
-// comments and opening parentheses).
+// comments and opening parentheses; the content of MySQL's executable
+// comments counts).
 func Words(stmt string, o *Options, n int) []string {
 	var out []string
 	for _, t := range Tokens(stmt, o) {
 		switch t.Kind {
-		case TSpace, TComment:
+		case TComment:
+			if inner, ok := ExecutableComment(stmt[t.Start:t.End], o); ok {
+				if out = append(out, Words(inner, o, n-len(out))...); len(out) >= n {
+					return out
+				}
+			}
+			continue
+		case TSpace:
 			continue
 		case TWord:
 			out = append(out, strings.ToUpper(stmt[t.Start:t.End]))
@@ -322,6 +338,33 @@ func Words(stmt string, o *Options, n int) []string {
 	return out
 }
 
+// ExecutableComment returns the code in a comment that MySQL runs
+// (/*!80000 … */, MariaDB /*M! … */).
+func ExecutableComment(comment string, o *Options) (string, bool) {
+	if o == nil || !o.DashSpace { // MySQL rules
+		return "", false
+	}
+	inner, ok := strings.CutPrefix(comment, "/*!")
+	if !ok {
+		if inner, ok = strings.CutPrefix(comment, "/*M!"); !ok {
+			return "", false
+		}
+	}
+	inner = strings.TrimSuffix(inner, "*/")
+	code := strings.TrimLeft(inner, "0123456789")
+	if v := inner[:len(inner)-len(code)]; v == "99999" || v == "999999" {
+		return "", false // no server is that new (MariaDB dumps)
+	}
+	return code, true
+}
+
+// EndsInLineComment reports whether text added after s on the same line
+// would be part of a comment.
+func EndsInLineComment(s string, o *Options) bool {
+	t := Tokens(s, o)
+	return len(t) > 0 && t[len(t)-1].Kind == TComment && !strings.HasPrefix(s[t[len(t)-1].Start:], "/*")
+}
+
 // ReturnsRows guesses whether a statement produces a result set.
 func ReturnsRows(stmt string, o *Options) bool {
 	w := Words(stmt, o, 1)
@@ -338,9 +381,13 @@ func ReturnsRows(stmt string, o *Options) bool {
 	return false
 }
 
+// beforeName are the words and signs followed by a name, not by a clause.
+var beforeName = map[string]bool{"SET": true, ",": true, ".": true, "INTO": true, "UPDATE": true, "FROM": true, "ONLY": true,
+	"JOIN": true, "WHERE": true, "AND": true, "OR": true, "NOT": true, "ON": true, "BY": true}
+
 // hasClause reports whether one of the keywords appears as a top-level
-// clause: not inside parentheses and not used as a column name
-// (SET output = 1, (a, returning)).
+// clause: not inside parentheses and not used as the name of a column or
+// a table (SET output = 1, (a, returning), UPDATE output).
 func hasClause(stmt string, o *Options, kws ...string) bool {
 	toks := Tokens(stmt, o)
 	depth := 0
@@ -359,7 +406,7 @@ func hasClause(stmt string, o *Options, kws ...string) bool {
 			}
 		case TWord:
 			up := strings.ToUpper(txt)
-			if depth == 0 && slices.Contains(kws, up) && prev != "SET" && prev != "," && prev != "." {
+			if depth == 0 && slices.Contains(kws, up) && !beforeName[prev] {
 				next := ""
 				for _, n := range toks[i+1:] {
 					if n.Kind != TSpace && n.Kind != TComment {

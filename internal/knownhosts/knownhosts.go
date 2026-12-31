@@ -68,12 +68,6 @@ func Callback(confirm func(host, fingerprint string) bool) ssh.HostKeyCallback {
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		_, err = f.WriteString(knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key) + "\n")
-		return err
+		return prefs.AppendLine(path, []byte(knownhosts.Line([]string{knownhosts.Normalize(hostname)}, key)))
 	}
 }

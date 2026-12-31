@@ -35,6 +35,8 @@ type Hooks struct {
 	Convert func(col *db.Column, v any) any
 	// ReturnsRows overrides the statement classification.
 	ReturnsRows func(stmt string) bool
+	// Refuse tells why a statement can't be run by this client (nil = it can).
+	Refuse func(stmt string) error
 	// SessionInit runs on every new session connection.
 	SessionInit func(ctx context.Context, c *sql.Conn) error
 	// SessionID returns the server id of a session (for Cancel).
@@ -141,10 +143,11 @@ func (c *Conn) Session(ctx context.Context) (db.Session, error) {
 type Session struct {
 	c        *Conn
 	conn     *sql.Conn
-	tx       *sql.Tx
-	rawTx    bool // a transaction opened by a raw BEGIN variant (BEGIN IMMEDIATE…)
+	tx       *sql.Tx // tx and rawTx change under mu (setTx)
+	rawTx    bool    // a transaction opened by a raw BEGIN variant (BEGIN IMMEDIATE…)
 	id       string
 	readOnly bool
+	enforced bool // the server accepted the read-only mode
 
 	notices func() []string
 
@@ -159,6 +162,7 @@ type Session struct {
 	runID   string // StatementContext id of the current statement
 	seq     int    // statement number (cancellation hooks of old statements are ignored)
 	cur     *Result
+	suspect error // a fetch failed: the server may have ended the transaction
 }
 
 var _ db.Session = (*Session)(nil)
@@ -168,16 +172,23 @@ func (s *Session) connect(ctx context.Context) error {
 	if err != nil {
 		return s.c.mapErr(err)
 	}
+	// half of its settings made: not a connection for the others
+	discard := func() {
+		if !s.c.H.KeepConnOnClose {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
+		conn.Close()
+	}
 	if h := s.c.H.SessionInit; h != nil {
 		if err := h(ctx, conn); err != nil {
-			conn.Close()
+			discard()
 			return s.c.mapErr(err)
 		}
 	}
 	if init := strings.TrimSpace(s.c.InitSQL); init != "" {
 		for _, st := range sqlx.Split(init, s.c.D.Lex()) {
 			if _, err := conn.ExecContext(ctx, st.Text); err != nil {
-				conn.Close()
+				discard()
 				return fmt.Errorf("init SQL %q: %w", st.Text, s.c.mapErr(err))
 			}
 		}
@@ -189,7 +200,10 @@ func (s *Session) connect(ctx context.Context) error {
 		s.mu.Unlock()
 	}
 	if s.readOnly && s.c.H.SetReadOnly != nil {
-		_ = s.c.H.SetReadOnly(ctx, conn, true)
+		if err := s.c.H.SetReadOnly(ctx, conn, true); err != nil && s.enforced {
+			discard()
+			return fmt.Errorf("make the new session read-only: %w", s.c.mapErr(err))
+		}
 	}
 	if h := s.c.H.Notices; h != nil {
 		s.notices = h(conn)
@@ -218,10 +232,14 @@ func (s *Session) recover(ctx context.Context, err error) error {
 	if !isConnLost(err) {
 		return err
 	}
+	if s.tx != nil {
+		_ = s.tx.Rollback() // Close waits for the end of the transaction
+	}
 	if s.conn != nil {
 		s.conn.Close()
 	}
-	s.tx, s.conn, s.rawTx = nil, nil, false
+	s.setTx(nil, false)
+	s.conn = nil
 	if cerr := s.connect(ctx); cerr != nil {
 		return fmt.Errorf("%w; reconnect failed: %v", err, cerr)
 	}
@@ -264,6 +282,9 @@ func txVerb(stmt string, o *sqlx.Options) string {
 			return "RAWBEGIN"
 		}
 	case "COMMIT", "ROLLBACK", "END", "ABORT":
+		if n := len(w); n >= 4 && w[n-3] == "AND" && w[n-2] == "NO" && w[n-1] == "CHAIN" {
+			w = w[:n-3] // the default
+		}
 		for _, x := range w[1:] {
 			if x == "TO" || x == "PREPARED" || x == "CHAIN" {
 				return "" // ROLLBACK TO SAVEPOINT, two-phase commit, AND CHAIN
@@ -289,11 +310,19 @@ func (s *Session) Execute(ctx context.Context, stmt string, args ...any) (_ db.R
 		return nil, err
 	}
 	defer s.op.Unlock()
+	if s.c.H.Refuse != nil {
+		if err := s.c.H.Refuse(stmt); err != nil {
+			return nil, err
+		}
+	}
 	s.closeCursor()
 	if s.conn == nil {
 		if err := s.connect(ctx); err != nil {
 			return nil, err
 		}
+	}
+	if err := s.checkTx(); err != nil {
+		return nil, err
 	}
 	start := time.Now()
 	if len(args) == 0 {
@@ -306,35 +335,35 @@ func (s *Session) Execute(ctx context.Context, stmt string, args ...any) (_ db.R
 		case "BEGIN":
 			return ok, s.begin(ctx)
 		case "COMMIT", "ROLLBACK":
-			if s.tx != nil || !s.rawTx && !s.c.H.NoTx {
-				if verb == "COMMIT" {
-					return ok, s.commit(ctx)
-				}
+			switch {
+			case s.c.H.NoTx: // the server answers
+			case s.tx == nil && !s.rawTx && isMySQL(s.c.D):
+				// SET autocommit = 0: the server has a transaction we don't know
+			case s.tx == nil && !s.rawTx && s.c.D.Name() == "sqlserver": // SET IMPLICIT_TRANSACTIONS ON
+				stmt = "IF @@TRANCOUNT > 0 " + verb
+			case verb == "COMMIT":
+				return ok, s.commit(ctx)
+			default:
 				return ok, s.rollback(ctx)
 			}
-			defer func() {
-				if ranOK() || err != nil && s.conn != conn0 {
-					s.rawTx = false
-				}
-			}()
 		case "RAWBEGIN":
 			if s.tx != nil || s.rawTx {
 				return nil, fmt.Errorf("a transaction is already open")
 			}
 			if !s.c.H.NoTx {
 				defer func() {
-					if ranOK() {
-						s.rawTx = true
+					if ranOK() && !endsBatchTx(stmt, s.c.D.Lex()) {
+						s.setTx(nil, true)
 					}
 				}()
 			}
 		case "":
 			// named T-SQL transactions (COMMIT TRAN t1, ROLLBACK TRANSACTION
-			// t1) and COMMIT AND NO CHAIN end a raw transaction too
-			if w := sqlx.Words(stmt, s.c.D.Lex(), 8); s.rawTx && len(w) > 0 && (w[0] == "COMMIT" || w[0] == "ROLLBACK") && !slices.Contains(w, "TO") {
+			// t1) end a raw transaction too
+			if w := sqlx.Words(stmt, s.c.D.Lex(), 8); s.rawTx && len(w) > 0 && (w[0] == "COMMIT" || w[0] == "ROLLBACK") && !slices.Contains(w, "TO") && !slices.Contains(w, "CHAIN") {
 				defer func() {
 					if ranOK() {
-						s.rawTx = false
+						s.setTx(nil, false)
 					}
 				}()
 			}
@@ -380,20 +409,25 @@ func (s *Session) Execute(ctx context.Context, stmt string, args ...any) (_ db.R
 		stop()
 		cancel()
 		if err != nil {
-			return nil, s.c.mapErr(s.recover(ctx, err))
+			return nil, s.txLost(stmt, s.c.mapErr(s.recover(ctx, err)))
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
 			n = -1
 		}
-		return &Result{s: s, exec: true, affected: n, elapsed: time.Since(start)}, nil
+		out := &Result{s: s, exec: true, affected: n, elapsed: time.Since(start)}
+		if s.txEnded(stmt, nil) {
+			s.dropTx()
+			out.msgs = []string{"The statement committed the open transaction"}
+		}
+		return out, nil
 	}
 	r, err := s.q().QueryContext(rctx, stmt, args...)
 	done()
 	if err != nil {
 		stop()
 		cancel()
-		return nil, s.c.mapErr(s.recover(ctx, err))
+		return nil, s.txLost(stmt, s.c.mapErr(s.recover(ctx, err)))
 	}
 	res := &Result{s: s, rows: r, cancel: func() { stop(); cancel() }, affected: -1, elapsed: time.Since(start)}
 	if err := res.loadColumns(); err != nil {
@@ -458,7 +492,7 @@ func (s *Session) begin(ctx context.Context) error {
 	if err != nil {
 		return s.c.mapErr(s.recover(ctx, err))
 	}
-	s.tx = tx
+	s.setTx(tx, false)
 	return nil
 }
 
@@ -470,8 +504,11 @@ func (s *Session) commit(ctx context.Context) error {
 		return nil
 	}
 	s.closeCursor()
+	if err := s.checkTx(); err != nil {
+		return err
+	}
 	err := s.tx.Commit()
-	s.tx = nil
+	s.setTx(nil, false) // SQLite's driver rolls back when it fails
 	return s.c.mapErr(s.recover(ctx, err))
 }
 
@@ -484,22 +521,171 @@ func (s *Session) rollback(ctx context.Context) error {
 	}
 	s.closeCursor()
 	err := s.tx.Rollback()
-	s.tx = nil
+	s.setTx(nil, false)
 	if errors.Is(err, sql.ErrTxDone) {
 		err = nil
 	}
 	return s.c.mapErr(s.recover(ctx, err))
 }
 
-// rawEnd ends a transaction opened by a raw BEGIN variant.
+// rawEnd ends a transaction opened by a raw BEGIN variant (also when ctx is
+// done: the server would stay in it).
 func (s *Session) rawEnd(ctx context.Context, verb string) error {
 	s.closeCursor()
-	s.rawTx = false
 	if s.conn == nil {
+		s.setTx(nil, false)
 		return nil
 	}
+	ctx = context.WithoutCancel(ctx)
+	var failed error
+	if verb == "COMMIT" {
+		if err := s.checkTx(); err != nil {
+			return err
+		}
+		if n := s.c.D.Name(); n == "postgres" || n == "cockroach" {
+			// COMMIT rolls back a failed transaction without an error
+			_, failed = s.conn.ExecContext(ctx, "SELECT 1")
+		}
+	}
 	_, err := s.conn.ExecContext(ctx, verb)
+	s.setTx(nil, verb == "COMMIT" && s.openAfterCommit(err))
+	if err == nil && failed != nil {
+		return fmt.Errorf("the transaction was rolled back, a statement of it had failed: %w", s.c.mapErr(failed))
+	}
 	return s.c.mapErr(s.recover(ctx, err))
+}
+
+// setTx records the open transaction (TxActive may be called meanwhile).
+func (s *Session) setTx(tx *sql.Tx, raw bool) {
+	s.mu.Lock()
+	s.tx, s.rawTx, s.suspect = tx, raw, nil
+	s.mu.Unlock()
+}
+
+// openAfterCommit reports whether a raw transaction survives a COMMIT failed
+// with err: SQLite keeps it (deferred foreign keys, busy database), the
+// other databases roll it back.
+func (s *Session) openAfterCommit(err error) bool {
+	return err != nil && s.c.D.Name() == "sqlite" && !isConnLost(err) && !strings.Contains(err.Error(), "no transaction is active")
+}
+
+func isMySQL(d db.Dialect) bool {
+	switch d.Name() {
+	case "mysql", "mariadb", "tidb":
+		return true
+	}
+	return false
+}
+
+// implicitCommit reports a statement committing the open transaction in MySQL.
+func implicitCommit(stmt string, o *sqlx.Options) bool {
+	return db.Classify(stmt, o) >= db.StmtDDL && !slices.Contains([]string{"DELETE", "UPDATE", "WITH", "SELECT", "EXPLAIN", "ANALYZE"},
+		append(sqlx.Words(stmt, o, 1), "")[0])
+}
+
+// txEnded asks the server whether it ended the open transaction by itself
+// while running stmt, that failed with err: what runs next would be
+// permanent, taken for a part of the transaction. Only for the databases
+// that do it: PostgreSQL waits for the ROLLBACK.
+func (s *Session) txEnded(stmt string, err error) bool {
+	if s.tx == nil && !s.rawTx || s.conn == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	run := func(q string) error {
+		_, err := s.q().ExecContext(ctx, q)
+		return err
+	}
+	switch name := s.c.D.Name(); name {
+	case "sqlite": // interrupted writes, OR ROLLBACK, full disk
+		if err == nil || run("BEGIN") != nil {
+			return false // already in a transaction
+		}
+		_ = run("ROLLBACK")
+		return true
+	case "sqlserver": // deadlocks, XACT_ABORT
+		if err == nil {
+			return false
+		}
+		var n int
+		err = s.q().QueryRowContext(ctx, "SELECT @@TRANCOUNT").Scan(&n)
+		// the driver refuses to go on in a transaction of database/sql
+		return err == nil && n == 0 || err != nil && strings.Contains(err.Error(), "does not have an active transaction")
+	case "tidb":
+		return err != nil && db.AsError(err).Code == "1213" ||
+			err == nil && implicitCommit(stmt, s.c.D.Lex()) && !slices.Contains(sqlx.Words(stmt, s.c.D.Lex(), 3), "TEMPORARY")
+	case "mysql", "mariadb": // deadlocks, DDL
+		// refused inside a transaction
+		if err == nil && !implicitCommit(stmt, s.c.D.Lex()) || run("SET TRANSACTION READ WRITE") != nil {
+			return false
+		}
+		_ = run("BEGIN") // it was for one transaction
+		_ = run("ROLLBACK")
+		return true
+	}
+	return false
+}
+
+// dropTx forgets a transaction the server has ended.
+func (s *Session) dropTx() {
+	if s.tx != nil {
+		_ = s.tx.Rollback()
+	}
+	s.setTx(nil, false)
+}
+
+// txLost adds to the error of a statement that the transaction is gone.
+func (s *Session) txLost(stmt string, err error) error {
+	if errors.Is(err, ErrSessionReset) || !s.txEnded(stmt, err) {
+		return err
+	}
+	s.dropTx()
+	if isMySQL(s.c.D) && implicitCommit(stmt, s.c.D.Lex()) {
+		return fmt.Errorf("%w (the statement committed the open transaction)", err)
+	}
+	return fmt.Errorf("%w (the database rolled back the open transaction)", err)
+}
+
+// checkTx refuses to go on after a failed fetch when the database ended the
+// transaction with it.
+func (s *Session) checkTx() error {
+	s.mu.Lock()
+	err := s.suspect
+	s.suspect = nil
+	s.mu.Unlock()
+	if err == nil || !s.txEnded("", err) {
+		return nil
+	}
+	s.dropTx()
+	return fmt.Errorf("nothing was run: the database rolled back the open transaction when the previous statement failed (%w)", err)
+}
+
+// endsBatchTx reports whether the last transaction statement of a T-SQL
+// batch starting with BEGIN TRANSACTION ends it.
+func endsBatchTx(stmt string, o *sqlx.Options) bool {
+	if !o.GoBatches {
+		return false
+	}
+	ends := false
+	prev := ""
+	for _, t := range sqlx.Tokens(stmt, o) {
+		if t.Kind == sqlx.TSpace || t.Kind == sqlx.TComment {
+			continue
+		}
+		w := ""
+		if t.Kind == sqlx.TWord {
+			w = strings.ToUpper(stmt[t.Start:t.End])
+		}
+		switch {
+		case w == "COMMIT" || w == "ROLLBACK":
+			ends = true
+		case prev == "BEGIN" && (w == "TRAN" || w == "TRANSACTION"):
+			ends = false
+		}
+		prev = w
+	}
+	return ends
 }
 
 // ErrSessionClosed is returned by operations on a closed session (it never
@@ -543,7 +729,11 @@ func (s *Session) Rollback(ctx context.Context) error {
 	return s.rollback(ctx)
 }
 
-func (s *Session) TxActive() bool { return s.tx != nil || s.rawTx }
+func (s *Session) TxActive() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.tx != nil || s.rawTx
+}
 
 func (s *Session) SetReadOnly(ctx context.Context, on bool) error {
 	if err := s.enter(); err != nil {
@@ -557,7 +747,9 @@ func (s *Session) SetReadOnly(ctx context.Context, on bool) error {
 	if s.conn == nil {
 		return nil
 	}
-	return s.c.mapErr(s.c.H.SetReadOnly(ctx, s.q(), on))
+	err := s.c.H.SetReadOnly(ctx, s.q(), on)
+	s.enforced = on && err == nil
+	return s.c.mapErr(err)
 }
 
 func (s *Session) CurrentSchema(ctx context.Context) (string, error) {
@@ -633,7 +825,7 @@ func (s *Session) Close() error {
 	s.closeCursor()
 	if s.tx != nil {
 		_ = s.tx.Rollback()
-		s.tx = nil
+		s.setTx(nil, false)
 	}
 	if s.conn == nil {
 		return nil
@@ -642,7 +834,7 @@ func (s *Session) Close() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		_, _ = s.conn.ExecContext(ctx, "ROLLBACK")
 		cancel()
-		s.rawTx = false
+		s.setTx(nil, false)
 	}
 	if s.c.H.KeepConnOnClose {
 		// the pool is the database (SQLite :memory:): reset instead
@@ -673,6 +865,8 @@ type Result struct {
 	elapsed  time.Duration
 	done     bool
 	closed   bool
+	peeked   bool // the end of the set was read: next tells whether another one follows
+	next     bool
 	msgs     []string
 	mu       sync.Mutex
 }
@@ -843,8 +1037,20 @@ func (r *Result) Fetch(ctx context.Context, n int) (rows []db.Row, more bool, er
 		}
 		if !r.rows.Next() {
 			r.done = true
-			if err := r.rows.Err(); err != nil {
-				return out, false, s.c.mapErr(err)
+			err := r.rows.Err()
+			if err == nil {
+				// the statement goes on after the set (procedures, batches): it may fail there
+				r.peeked, r.next = true, r.rows.NextResultSet()
+				if !r.next {
+					err = r.rows.Err()
+				}
+			}
+			if err != nil {
+				err = s.c.mapErr(err)
+				s.mu.Lock()
+				s.suspect = err
+				s.mu.Unlock()
+				return out, false, err
 			}
 			return out, false, nil
 		}
@@ -871,9 +1077,16 @@ func (r *Result) NextResultSet(ctx context.Context) (bool, error) {
 	if r.exec || r.closed {
 		return false, nil
 	}
-	if !r.rows.NextResultSet() {
+	next := r.next
+	if !r.peeked {
+		next = r.rows.NextResultSet()
+	}
+	r.peeked, r.next = false, false
+	if !next {
+		r.done = true
 		return false, s(r).mapErr(r.rows.Err())
 	}
+	r.done = false
 	if err := r.loadColumns(); err != nil {
 		return false, s(r).mapErr(err)
 	}

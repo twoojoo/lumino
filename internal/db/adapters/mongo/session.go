@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
@@ -155,8 +156,16 @@ func (s *session) endTx(ctx context.Context, commit bool) error {
 	if commit {
 		return mapError(ms.CommitTransaction(ctx))
 	}
-	return mapError(ms.AbortTransaction(ctx))
+	// the driver forgets the transaction even when the abort isn't sent: with
+	// the context of a cancelled statement it would keep its locks on the
+	// server until it expires
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), abortTimeout)
+	defer cancel()
+	return mapError(ms.AbortTransaction(actx))
 }
+
+// abortTimeout bounds the abort of a transaction.
+const abortTimeout = 10 * time.Second
 
 func (s *session) Commit(ctx context.Context) error   { return s.endTx(ctx, true) }
 func (s *session) Rollback(ctx context.Context) error { return s.endTx(ctx, false) }
@@ -186,6 +195,12 @@ func (s *session) SetCurrentSchema(_ context.Context, schema string) error {
 
 func (s *session) Close() error {
 	s.closeCursor()
+	s.mu.Lock()
+	js := s.js
+	s.mu.Unlock()
+	if js != nil {
+		js.closeCursors()
+	}
 	return s.endTx(context.Background(), false)
 }
 
@@ -462,6 +477,15 @@ func argDoc(c call, i int, what string) (bson.D, error) {
 	return nil, fmt.Errorf("%s(): %s must be a document", c.name, what)
 }
 
+// filterArg is the filter of a write. It must be there: a filter left out
+// (or a script variable that isn't set) would select every document.
+func filterArg(c call) (bson.D, error) {
+	if len(c.args) == 0 || c.args[0] == nil {
+		return nil, fmt.Errorf("%s needs a filter ({} for every document)", c.name)
+	}
+	return argDoc(c, 0, "the filter")
+}
+
 func argArray(c call, i int, what string) (bson.A, error) {
 	if i < len(c.args) {
 		if a, ok := c.args[i].(bson.A); ok {
@@ -656,7 +680,7 @@ func findCommand(st *statement) (bson.D, error) {
 			if k == "project" {
 				k = "projection"
 			}
-			cmd = append(cmd, bson.E{Key: k, Value: v})
+			cmd = setOption(cmd, k, v)
 		case "limit", "skip", "batchSize", "maxTimeMS":
 			v, err := arg()
 			if err != nil {
@@ -666,21 +690,33 @@ func findCommand(st *statement) (bson.D, error) {
 			if !ok {
 				return nil, fmt.Errorf("%s() needs a number", m.name)
 			}
-			cmd = append(cmd, bson.E{Key: m.name, Value: n})
+			cmd = setOption(cmd, m.name, n)
 		case "allowDiskUse":
-			cmd = append(cmd, bson.E{Key: "allowDiskUse", Value: true})
+			cmd = setOption(cmd, "allowDiskUse", true)
 		case "readConcern":
 			v, err := arg()
 			if err != nil {
 				return nil, err
 			}
-			cmd = append(cmd, bson.E{Key: "readConcern", Value: bson.D{{Key: "level", Value: v}}})
+			cmd = setOption(cmd, "readConcern", bson.D{{Key: "level", Value: v}})
 		case "toArray", "pretty", "explain", "count", "itcount", "size":
 		default:
 			return nil, fmt.Errorf("cursor method %s() is not supported", m.name)
 		}
 	}
 	return cmd, nil
+}
+
+// setOption sets an option of a command: the last call wins, like in
+// mongosh (the server refuses an option given twice).
+func setOption(cmd bson.D, k string, v any) bson.D {
+	for i := range cmd {
+		if cmd[i].Key == k {
+			cmd[i].Value = v
+			return cmd
+		}
+	}
+	return append(cmd, bson.E{Key: k, Value: v})
 }
 
 // aggregateCommand builds the aggregate command of db.c.aggregate(…).
@@ -760,7 +796,22 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 		if _, ok := hasCall(st, "explain"); ok {
 			return s.command(ctx, dbn, bson.D{{Key: "explain", Value: cmd}, {Key: "verbosity", Value: explainVerbosity(st)}})
 		}
-		return s.cursorCommand(ctx, dbn, cmd)
+		res, err := s.cursorCommand(ctx, dbn, cmd)
+		if _, ok := hasCall(st, "itcount"); !ok || err != nil {
+			return res, err
+		}
+		defer res.Close()
+		n := int64(0)
+		for {
+			_, ok, err := res.next(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return docs([]bson.D{{{Key: "count", Value: n}}}), nil
+			}
+			n++
+		}
 	case "countDocuments", "count":
 		f, err := argDoc(c, 0, "the filter")
 		if err != nil {
@@ -795,8 +846,12 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 		if err != nil {
 			return nil, err
 		}
+		o, err := argDoc(c, 2, "the options")
+		if err != nil {
+			return nil, err
+		}
 		var d bson.D
-		if err := s.db(dbn).RunCommand(ctx, bson.D{{Key: "distinct", Value: coll}, {Key: "key", Value: k}, {Key: "query", Value: q}}, readOpts(ctx)...).Decode(&d); err != nil {
+		if err := s.db(dbn).RunCommand(ctx, merge(bson.D{{Key: "distinct", Value: coll}, {Key: "key", Value: k}, {Key: "query", Value: q}}, o), readOpts(ctx)...).Decode(&d); err != nil {
 			return nil, err
 		}
 		vals, _ := field(d, "values")
@@ -870,7 +925,7 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 		r.info = info
 		return r, nil
 	case "updateOne", "updateMany", "replaceOne", "update":
-		f, err := argDoc(c, 0, "the filter")
+		f, err := filterArg(c)
 		if err != nil {
 			return nil, err
 		}
@@ -929,7 +984,7 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 		r.info = info
 		return r, nil
 	case "deleteOne", "deleteMany", "remove":
-		f, err := argDoc(c, 0, "the filter")
+		f, err := filterArg(c)
 		if err != nil {
 			return nil, err
 		}
@@ -976,7 +1031,7 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 			}
 			cmd = merge(cmd, o)
 		} else {
-			f, err := argDoc(c, 0, "the filter")
+			f, err := filterArg(c)
 			if err != nil {
 				return nil, err
 			}
@@ -988,6 +1043,17 @@ func (s *session) collMethod(ctx context.Context, st *statement) (*result, error
 			} else {
 				if len(c.args) < 2 {
 					return nil, fmt.Errorf("%s needs a filter and an update", c.name)
+				}
+				if d, ok := c.args[1].(bson.D); ok {
+					ops := len(d) > 0 && strings.HasPrefix(d[0].Key, "$")
+					if c.name == "findOneAndUpdate" && !ops {
+						return nil, errors.New("findOneAndUpdate needs update operators ($set…); use findOneAndReplace to replace a document")
+					}
+					if c.name == "findOneAndReplace" && ops {
+						return nil, errors.New("findOneAndReplace takes a document, not update operators")
+					}
+				} else if _, isPipe := c.args[1].(bson.A); !isPipe || c.name == "findOneAndReplace" {
+					return nil, fmt.Errorf("%s: the second argument must be a document", c.name)
 				}
 				cmd = append(cmd, bson.E{Key: "update", Value: c.args[1]})
 			}
@@ -1203,6 +1269,7 @@ func (s *session) bulkWrite(ctx context.Context, dbName, coll string, c call) (*
 		}
 	}
 	var total int64
+	failed, firstErr := 0, error(nil)
 	for i, op := range ops {
 		d, ok := op.(bson.D)
 		if !ok || len(d) != 1 {
@@ -1233,9 +1300,18 @@ func (s *session) bulkWrite(ctx context.Context, dbName, coll string, c call) (*
 			if ordered {
 				return nil, fmt.Errorf("bulkWrite operation %d (%d applied before): %w", i+1, i, err)
 			}
+			if failed++; firstErr == nil {
+				firstErr = fmt.Errorf("operation %d: %w", i+1, err)
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			continue
 		}
 		total += max(0, r.affected)
+	}
+	if failed > 0 {
+		return nil, &db.Error{Msg: fmt.Sprintf("bulkWrite: %d of %d operations failed (%d document(s) written by the others): %v", failed, len(ops), total, firstErr), Err: firstErr}
 	}
 	return written(total, fmt.Sprintf("%d operation(s), %d document(s) written", len(ops), total)), nil
 }

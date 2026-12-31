@@ -3,7 +3,9 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
+	"strings"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -72,9 +74,9 @@ func (o *OpenAICompat) messages(system string, history []Message) []openai.ChatC
 		case RoleUser:
 			out = append(out, openai.UserMessage(m.Text))
 		case RoleAssistant:
-			if p, ok := m.Native.(openai.ChatCompletionMessageParamUnion); ok && m.NativeFrom == o.id {
-				out = append(out, p)
-				continue
+			var extra openaiExtra
+			if x, ok := m.Native.(openaiExtra); ok && m.NativeFrom == o.id {
+				extra = x
 			}
 			a := openai.ChatCompletionAssistantMessageParam{}
 			if m.Text != "" {
@@ -83,15 +85,21 @@ func (o *OpenAICompat) messages(system string, history []Message) []openai.ChatC
 				a.Content.OfString = openai.String("(no output)")
 			}
 			for _, c := range m.Calls {
-				a.ToolCalls = append(a.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
-					OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
-						ID: c.ID,
-						Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
-							Name:      c.Name,
-							Arguments: string(c.Args),
-						},
-					},
-				})
+				args := string(c.Args)
+				if !json.Valid(c.Args) { // cut by the output limit
+					args = "{}"
+				}
+				call := &openai.ChatCompletionMessageFunctionToolCallParam{
+					ID:       c.ID,
+					Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{Name: c.Name, Arguments: args},
+				}
+				if raw := extra.calls[c.ID]; raw != nil {
+					call.SetExtraFields(map[string]any{"extra_content": raw})
+				}
+				a.ToolCalls = append(a.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{OfFunction: call})
+			}
+			if extra.reasoning != "" {
+				a.SetExtraFields(map[string]any{"reasoning_content": extra.reasoning})
 			}
 			out = append(out, openai.ChatCompletionMessageParamUnion{OfAssistant: &a})
 		case RoleTool:
@@ -107,6 +115,36 @@ func (o *OpenAICompat) messages(system string, history []Message) []openai.ChatC
 	return out
 }
 
+// openaiExtra are the fields outside the OpenAI API that a provider wants back
+// with the tool calls of a turn: the signatures of Gemini (extra_content of
+// each call, by id) and the reasoning of DeepSeek.
+type openaiExtra struct {
+	reasoning string
+	calls     map[string]json.RawMessage
+}
+
+// callSlots gives every tool call of a stream its own index: some servers send
+// parallel calls without one, or always with 0.
+type callSlots struct {
+	slot map[int64]int64  // index of the server → ours
+	ids  map[int64]string // ours → id
+}
+
+func (s *callSlots) index(tc openai.ChatCompletionChunkChoiceDeltaToolCall) int64 {
+	if s.slot == nil {
+		s.slot, s.ids = map[int64]int64{}, map[int64]string{}
+	}
+	i, ok := s.slot[tc.Index]
+	if other := s.ids[i]; !ok || tc.ID != "" && other != "" && tc.ID != other && tc.Function.Name != "" {
+		i = int64(len(s.ids))
+		s.slot[tc.Index], s.ids[i] = i, ""
+	}
+	if s.ids[i] == "" {
+		s.ids[i] = tc.ID
+	}
+	return i
+}
+
 func (o *OpenAICompat) Stream(ctx context.Context, req Request, onText func(string)) (*Turn, error) {
 	params := openai.ChatCompletionNewParams{
 		Model:    shared.ChatModel(req.Model),
@@ -120,9 +158,34 @@ func (o *OpenAICompat) Stream(ctx context.Context, req Request, onText func(stri
 	}
 	stream := o.client.Chat.Completions.NewStreaming(ctx, params)
 	acc := openai.ChatCompletionAccumulator{}
+	var slots callSlots
+	var reasoning strings.Builder
+	extras := map[int64]json.RawMessage{}
+	streamID := ""
 	for stream.Next() {
 		chunk := stream.Current()
-		acc.AddChunk(chunk)
+		// the accumulator drops the chunks with another id
+		if streamID == "" {
+			streamID = chunk.ID
+		}
+		chunk.ID = streamID
+		if len(chunk.Choices) > 0 {
+			d := &chunk.Choices[0].Delta
+			for i := range d.ToolCalls {
+				tc := &d.ToolCalls[i]
+				tc.Index = slots.index(*tc)
+				if x, ok := tc.JSON.ExtraFields["extra_content"]; ok {
+					extras[tc.Index] = json.RawMessage(x.Raw())
+				}
+			}
+			var part string
+			if json.Unmarshal([]byte(d.JSON.ExtraFields["reasoning_content"].Raw()), &part) == nil {
+				reasoning.WriteString(part)
+			}
+		}
+		if !acc.AddChunk(chunk) {
+			return nil, errors.New("the provider sent an invalid answer")
+		}
 		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" && onText != nil {
 			onText(chunk.Choices[0].Delta.Content)
 		}
@@ -136,24 +199,30 @@ func (o *OpenAICompat) Stream(ctx context.Context, req Request, onText func(stri
 	}
 	ch := acc.Choices[0]
 	turn.Text = ch.Message.Content
-	turn.Native = ch.Message.ToParam()
-	for _, tc := range ch.Message.ToolCalls {
+	extra := openaiExtra{calls: map[string]json.RawMessage{}}
+	for i, tc := range ch.Message.ToolCalls {
 		id := tc.ID
-		if id == "" { // some local servers omit ids: use neutral history
+		if id == "" { // some local servers omit ids
 			id = newCallID("call")
-			turn.Native = nil
 		}
 		args := tc.Function.Arguments
 		if args == "" {
 			args = "{}"
 		}
+		if raw := extras[int64(i)]; raw != nil {
+			extra.calls[id] = raw
+		}
 		turn.Calls = append(turn.Calls, ToolCall{ID: id, Name: tc.Function.Name, Args: json.RawMessage(args)})
 	}
+	if len(turn.Calls) > 0 {
+		extra.reasoning = reasoning.String()
+		turn.Native = extra
+	}
 	switch {
+	case ch.FinishReason == "length": // the last call may be incomplete
+		turn.StopReason = "max_tokens"
 	case len(turn.Calls) > 0:
 		turn.StopReason = "tool_use"
-	case ch.FinishReason == "length":
-		turn.StopReason = "max_tokens"
 	case ch.FinishReason == "content_filter":
 		turn.StopReason = "refusal"
 	}

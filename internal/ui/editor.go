@@ -223,6 +223,15 @@ func (e *CodeEditor) Insert(s string) {
 	e.replaceSel(normalizeNewlines(s), true)
 }
 
+// pasteText inserts the text of the clipboard.
+func (e *CodeEditor) pasteText(s string) {
+	s = normalizeNewlines(s)
+	if e.SingleLine {
+		s = strings.ReplaceAll(strings.TrimRight(s, "\n"), "\n", " ")
+	}
+	e.replaceSel(s, true)
+}
+
 func normalizeNewlines(s string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 }
@@ -538,7 +547,7 @@ func (e *CodeEditor) update(gtx C) {
 			}
 		case transfer.DataEvent:
 			if b, err := io.ReadAll(ev.Open()); err == nil {
-				e.replaceSel(normalizeNewlines(string(b)), true)
+				e.pasteText(string(b))
 			}
 		}
 	}
@@ -1012,6 +1021,9 @@ func (e *CodeEditor) duplicate() {
 	if s := e.Selected(); s != "" {
 		z := maxPos(e.caret, e.anchor)
 		e.replaceRange(z, z, s, true)
+		return
+	}
+	if e.SingleLine {
 		return
 	}
 	l := e.caret.line

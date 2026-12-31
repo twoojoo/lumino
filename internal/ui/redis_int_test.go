@@ -929,3 +929,36 @@ func TestUIRedisForm(t *testing.T) {
 		t.Fatal("no menu")
 	}
 }
+
+// Another key opened doesn't show, nor use, the type and the expiration of the
+// one before while it is read.
+func TestUIRedisOpenKeyForgetsPrevious(t *testing.T) {
+	h := newKeyHarness(t, "redis", "db13", nil)
+	dbtest.Cmd(t, h.s, "SET regress:ttl v EX 5000\nHSET regress:hash f 1")
+	defer dbtest.Cmd(t, h.s, "DEL regress:ttl regress:hash")
+	kt := h.a.openKeys(h.id, h.schema, "regress:*")
+	d := h.openKey(kt, "regress:ttl")
+	kt.showKey("regress:hash")
+	if d.key != "regress:hash" || !d.loading {
+		t.Fatalf("detail %q loading %v", d.key, d.loading)
+	}
+	if left := d.ttlLeft(); left != db.NoTTL {
+		t.Errorf("expiration of the key before: %v", left)
+	}
+	if d.info.Type == "string" {
+		t.Error("type of the key before")
+	}
+	d.editTTL()
+	if _, ok := h.a.overlay.(*FormDialog); ok {
+		t.Error("the expiration can be changed before the key is read")
+	}
+	h.a.overlay = nil
+	h.waitFor("hash", func() bool { return d.data != nil })
+	if d.info.Type != "hash" {
+		t.Fatalf("type %q", d.info.Type)
+	}
+	d.editTTL()
+	if _, ok := h.a.overlay.(*FormDialog); !ok {
+		t.Error("the expiration can't be changed")
+	}
+}

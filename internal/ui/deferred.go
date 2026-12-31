@@ -115,7 +115,10 @@ func (t *TableTab) loadCell(r, c int) {
 		t.a.post(func() {
 			l.running, l.err = false, err
 			if err == nil {
-				rs.rows[i][c] = v
+				// a new row: a running export may be reading the old one
+				row := slices.Clone(rs.rows[i])
+				row[c] = v
+				rs.rows[i] = row
 			}
 		})
 	}()

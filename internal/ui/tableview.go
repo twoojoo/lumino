@@ -599,6 +599,9 @@ func (t *TableTab) fetchMore() {
 				t.value.row.rows[i] += n
 			}
 		}
+		if _, ok := t.a.overlay.(*ContextMenu); ok && t.a.activeTab() == Tab(t) {
+			t.a.overlay = nil // its entries hold the rows as they were
+		}
 	})
 }
 
@@ -957,7 +960,9 @@ func (t *TableTab) addRow() {
 }
 
 func (t *TableTab) deleteRows(rows []int) {
-	if t.data == nil || t.saving || !t.settled() || t.readOnlyReason() != "" || !t.cs().caps().Delete {
+	// new rows are only dropped: no key needed
+	saved := t.data != nil && slices.ContainsFunc(rows, func(r int) bool { return r < len(t.data.rs.rows) })
+	if t.data == nil || t.saving || !t.settled() || saved && (t.readOnlyReason() != "" || !t.cs().caps().Delete) {
 		why := t.readOnlyReason()
 		if why == "" {
 			why = "not now"
@@ -1022,6 +1027,9 @@ func (t *TableTab) apply(changes []db.Change) {
 		cs := t.cs()
 		conn, ref := cs.conn, t.ref
 		desc := fmt.Sprintf("Saving %d change(s) to %s", len(changes), ref.Name)
+		if t.data != nil {
+			t.data.rs.interrupt("cursor closed by the save (reload to fetch more)")
+		}
 		a.flash(desc+"…", false)
 		go func() {
 			applied, err := db.Apply(context.Background(), s, conn, ref, changes)
@@ -1496,6 +1504,11 @@ func (t *TableTab) gridMenu(at image.Point) {
 		return
 	}
 	cond := t.cs().language().EqualsFilter(col.Name, v, col.Kind)
+	if _, doc := t.docLang(); !doc && strings.ContainsAny(cond, "\r\n") {
+		// the filter is one line: the value would change
+		a.overlay = &ContextMenu{app: a, at: at, items: items, sel: -1}
+		return
+	}
 	items = append(items, &menuItem{icon: icFilter, label: "Filter by this value", action: func() { t.filterBy(cond, false) }})
 	if strings.TrimSpace(t.where.Text()) != "" {
 		items = append(items, &menuItem{icon: icFilter, label: "Filter by this value only", action: func() { t.filterBy(cond, true) }})

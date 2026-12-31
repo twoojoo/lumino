@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -87,8 +88,39 @@ func (c *Config) QueriesAllowed() bool { return c.AllowQueries == nil || *c.Allo
 // ConfigPath returns the config file location.
 func ConfigPath() string { return filepath.Join(prefs.Dir(), "ai.json") }
 
-// LoadConfig reads the config (missing file → defaults).
+// LoadConfig reads the config with the API keys (missing file → defaults).
 func LoadConfig() *Config {
+	c := ReadConfig()
+	c.SetKeys(LoadKeys(c.KeyIDs()))
+	return c
+}
+
+// KeyIDs lists the providers that may have a key in the keyring.
+func (c *Config) KeyIDs() []string { return slices.Collect(maps.Keys(c.Providers)) }
+
+// LoadKeys reads API keys: it may wait for the keyring.
+func LoadKeys(ids []string) map[string]string {
+	out := map[string]string{}
+	for _, id := range ids {
+		if k, ok := secrets.Get("ai:"+id, secrets.APIKey); ok {
+			out[id] = k
+		}
+	}
+	return out
+}
+
+// SetKeys adds keys read from the keyring, except the ones changed meanwhile.
+func (c *Config) SetKeys(keys map[string]string) {
+	for id, k := range keys {
+		if pc := c.Providers[id]; pc.APIKey == "" && !c.cleared[id] {
+			pc.APIKey = k
+			c.Providers[id] = pc
+		}
+	}
+}
+
+// ReadConfig is LoadConfig without the API keys: it never waits.
+func ReadConfig() *Config {
 	c := Config{Provider: "anthropic", Providers: map[string]ProviderConfig{}, path: ConfigPath()}
 	b, err := os.ReadFile(c.path)
 	switch {
@@ -106,35 +138,51 @@ func LoadConfig() *Config {
 	if _, ok := PresetByID(c.Provider); !ok {
 		c.Provider = "anthropic"
 	}
-	for id, pc := range c.Providers {
-		if k, ok := secrets.Get("ai:"+id, secrets.APIKey); ok {
-			pc.APIKey = k
-			c.Providers[id] = pc
-		}
-	}
 	return &c
 }
 
 // Save writes the config with 0600 permissions (API keys go to the keyring).
 func (c *Config) Save() error {
+	keys, err := c.SaveFile()
+	if err != nil {
+		return err
+	}
+	return keys()
+}
+
+// SaveFile writes the config and returns the function that stores the API
+// keys, which may wait for the keyring.
+func (c *Config) SaveFile() (keys func() error, err error) {
 	if c.LoadError != nil {
-		return c.LoadError
+		return nil, c.LoadError
 	}
 	if c.path == "" {
 		c.path = ConfigPath()
 	}
+	b, _ := json.MarshalIndent(c, "", "  ")
+	if err := prefs.WriteFileAtomic(c.path, b); err != nil {
+		return nil, err
+	}
+	set, cleared := map[string]string{}, []string{}
 	for id, pc := range c.Providers {
 		if pc.APIKey != "" {
-			if err := secrets.Set("ai:"+id, secrets.APIKey, pc.APIKey, true); err != nil {
-				return err
-			}
+			set[id] = pc.APIKey
 		} else if c.cleared[id] {
-			secrets.Delete("ai:"+id, secrets.APIKey)
+			cleared = append(cleared, id)
 			delete(c.cleared, id)
 		}
 	}
-	b, _ := json.MarshalIndent(c, "", "  ")
-	return prefs.WriteFileAtomic(c.path, b)
+	return func() error {
+		for _, id := range cleared {
+			secrets.Delete("ai:"+id, secrets.APIKey)
+		}
+		for id, k := range set {
+			if err := secrets.Set("ai:"+id, secrets.APIKey, k, true); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
 }
 
 // Current returns the active preset and its effective settings.

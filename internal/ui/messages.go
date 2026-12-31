@@ -336,15 +336,18 @@ func (f *feed) push(m db.Message) {
 		return
 	}
 	f.busy = true
-	time.AfterFunc(80*time.Millisecond, func() {
-		f.a.post(func() {
-			f.mx.Lock()
-			b, l := f.buf, f.lost
-			f.buf, f.size, f.lost, f.busy = nil, 0, 0, false
-			f.mx.Unlock()
-			f.fn(b, l)
-		})
-	})
+	time.AfterFunc(80*time.Millisecond, func() { f.a.post(f.flush) })
+}
+
+// flush shows the messages received so far (UI goroutine).
+func (f *feed) flush() {
+	f.mx.Lock()
+	b, l := f.buf, f.lost
+	f.buf, f.size, f.lost, f.busy = nil, 0, 0, false
+	f.mx.Unlock()
+	if len(b) > 0 || l > 0 {
+		f.fn(b, l)
+	}
 }
 
 func fmtMsgTime(t time.Time) any {
@@ -587,6 +590,7 @@ func (t *LogTab) startFollow() {
 		}
 		a.post(func() {
 			if ctx.Err() == nil {
+				f.flush() // the last messages before the error
 				t.unfollow()
 				t.err = err
 			}
@@ -1395,6 +1399,7 @@ func (t *LiveTab) start(subjects string) {
 		err := lm.Subscribe(ctx, t.schema, names, func() { a.post(func() { t.open = ctx.Err() == nil }) }, f.push)
 		a.post(func() {
 			if ctx.Err() == nil {
+				f.flush() // the last messages before the error
 				t.stop()
 				t.err = err
 			}

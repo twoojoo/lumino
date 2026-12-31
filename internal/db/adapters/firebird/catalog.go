@@ -127,6 +127,47 @@ const fieldSQL = `f.RDB$FIELD_TYPE AS ftype, COALESCE(f.RDB$FIELD_SUB_TYPE, 0) A
        COALESCE(f.RDB$CHARACTER_LENGTH, 0) AS clen, COALESCE(f.RDB$FIELD_PRECISION, 0) AS prec,
        COALESCE(f.RDB$FIELD_SCALE, 0) AS scale, COALESCE(f.RDB$CHARACTER_SET_ID, 0) AS cs`
 
+// textSQL adds what only the DDL shows of the texts of fieldSQL: character
+// set, collation (of the column or parameter aliased by %s) and defaults.
+func textSQL(alias string) string {
+	return strings.ReplaceAll(`(SELECT TRIM(cs.RDB$CHARACTER_SET_NAME) FROM RDB$CHARACTER_SETS cs WHERE cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID) AS csname,
+       (SELECT TRIM(cs.RDB$DEFAULT_COLLATE_NAME) FROM RDB$CHARACTER_SETS cs WHERE cs.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID) AS cscoll,
+       (SELECT TRIM(dbs.RDB$CHARACTER_SET_NAME) FROM RDB$DATABASE dbs) AS dbcs,
+       (SELECT TRIM(co.RDB$COLLATION_NAME) FROM RDB$COLLATIONS co WHERE co.RDB$CHARACTER_SET_ID = f.RDB$CHARACTER_SET_ID
+          AND co.RDB$COLLATION_ID = COALESCE(%s.RDB$COLLATION_ID, f.RDB$COLLATION_ID)) AS coll`, "%s", alias)
+}
+
+// charset renders the CHARACTER SET clause of a textSQL record, when it is not
+// the one of the database, and its COLLATE clause, when it is not the one of
+// the character set.
+func charset(d *dialect, r sqlbase.Rec) (cs, coll string) {
+	if t := r.Int("ftype"); t != 14 && t != 37 && (t != 261 || r.Int("sub") != 1) || r["csname"] == "" || r.Int("cs") == 1 {
+		return "", ""
+	}
+	if r["csname"] != r["dbcs"] {
+		cs = " CHARACTER SET " + r["csname"]
+	}
+	if r["coll"] != "" && r["coll"] != r["cscoll"] {
+		coll = " COLLATE " + d.Quote(r["coll"])
+	}
+	return cs, coll
+}
+
+// paramSQL renders a parameter of a procedure or function.
+func paramSQL(d *dialect, p sqlbase.Rec) string {
+	typ, _ := typeSQL(p)
+	cs, coll := charset(d, p)
+	s := d.Quote(p["name"]) + " " + typ + cs
+	if p.Int("notnull") == 1 {
+		s += " NOT NULL"
+	}
+	s += coll
+	if def := strings.TrimSpace(p["def"]); def != "" {
+		s += " " + def // with its DEFAULT or =
+	}
+	return s
+}
+
 // typeSQL renders an RDB$FIELDS type.
 func typeSQL(r sqlbase.Rec) (string, db.Kind) {
 	scale := -r.Int("scale")
@@ -372,7 +413,15 @@ func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 		for i := range cols {
 			cols[i] = q(cols[i])
 		}
-		return fmt.Sprintf("CREATE OR ALTER VIEW %s (%s) AS\n%s;\n", q(ref.Name), strings.Join(cols, ", "), strings.TrimSpace(src)), nil
+		t, err := c.Table(ctx, ref)
+		if err != nil {
+			return "", err
+		}
+		var b strings.Builder
+		fmt.Fprintf(&b, "CREATE OR ALTER VIEW %s (%s) AS\n%s;\n", q(ref.Name), strings.Join(cols, ", "), strings.TrimSpace(src))
+		c.comments(&b, "VIEW", t)
+		triggersDDL(&b, t)
+		return b.String(), nil
 	case db.ObjSequence:
 		recs, err := c.recs(ctx, "SELECT COALESCE(RDB$INITIAL_VALUE, 0) AS init, COALESCE(RDB$GENERATOR_INCREMENT, 1) AS inc FROM RDB$GENERATORS WHERE RDB$GENERATOR_NAME = ?", ref.Name)
 		if err != nil {
@@ -387,7 +436,8 @@ func (c *catalog) DDL(ctx context.Context, ref db.ObjectRef) (string, error) {
 		if err != nil {
 			return "", mapError(err)
 		}
-		ps, err := c.params(ctx, `SELECT TRIM(p.RDB$PARAMETER_NAME) AS name, p.RDB$PARAMETER_TYPE AS io, `+fieldSQL+`
+		ps, err := c.params(ctx, `SELECT TRIM(p.RDB$PARAMETER_NAME) AS name, p.RDB$PARAMETER_TYPE AS io, `+fieldSQL+`, `+textSQL("p")+`,
+       COALESCE(p.RDB$DEFAULT_SOURCE, f.RDB$DEFAULT_SOURCE) AS def, COALESCE(p.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0) AS notnull
 FROM RDB$PROCEDURE_PARAMETERS p JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = p.RDB$FIELD_SOURCE
 WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PARAMETER_TYPE, p.RDB$PARAMETER_NUMBER`, ref.Name)
 		if err != nil {
@@ -395,11 +445,10 @@ WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PAR
 		}
 		var in, out []string
 		for _, p := range ps {
-			typ, _ := typeSQL(p)
 			if p["io"] == "0" {
-				in = append(in, q(p["name"])+" "+typ)
+				in = append(in, paramSQL(c.d, p))
 			} else {
-				out = append(out, q(p["name"])+" "+typ)
+				out = append(out, paramSQL(c.d, p))
 			}
 		}
 		head := "CREATE OR ALTER PROCEDURE " + q(ref.Name)
@@ -418,7 +467,9 @@ WHERE p.RDB$PROCEDURE_NAME = ? AND p.RDB$PACKAGE_NAME IS NULL ORDER BY p.RDB$PAR
 		if strings.TrimSpace(src) == "" {
 			return "", fmt.Errorf("%s is an external function: no source", ref)
 		}
-		ps, err := c.params(ctx, `SELECT TRIM(a.RDB$ARGUMENT_NAME) AS name, a.RDB$ARGUMENT_POSITION AS pos, `+fieldSQL+`
+		ps, err := c.params(ctx, `SELECT TRIM(a.RDB$ARGUMENT_NAME) AS name, a.RDB$ARGUMENT_POSITION AS pos, `+fieldSQL+`, `+textSQL("a")+`,
+       COALESCE(a.RDB$DEFAULT_SOURCE, f.RDB$DEFAULT_SOURCE) AS def, COALESCE(a.RDB$NULL_FLAG, f.RDB$NULL_FLAG, 0) AS notnull,
+       (SELECT fn.RDB$DETERMINISTIC_FLAG FROM RDB$FUNCTIONS fn WHERE fn.RDB$FUNCTION_NAME = a.RDB$FUNCTION_NAME AND fn.RDB$PACKAGE_NAME IS NULL) AS det
 FROM RDB$FUNCTION_ARGUMENTS a JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = a.RDB$FIELD_SOURCE
 WHERE a.RDB$FUNCTION_NAME = ? AND a.RDB$PACKAGE_NAME IS NULL ORDER BY a.RDB$ARGUMENT_POSITION`, ref.Name)
 		if err != nil {
@@ -427,11 +478,15 @@ WHERE a.RDB$FUNCTION_NAME = ? AND a.RDB$PACKAGE_NAME IS NULL ORDER BY a.RDB$ARGU
 		var args []string
 		ret := ""
 		for _, p := range ps {
+			if p["pos"] != "0" {
+				args = append(args, paramSQL(c.d, p))
+				continue
+			}
 			typ, _ := typeSQL(p)
-			if p["pos"] == "0" {
-				ret = typ
-			} else {
-				args = append(args, q(p["name"])+" "+typ)
+			cs, coll := charset(c.d, p)
+			ret = typ + cs + coll
+			if p.Int("det") == 1 {
+				ret += " DETERMINISTIC"
 			}
 		}
 		return psql(fmt.Sprintf("CREATE OR ALTER FUNCTION %s (%s)\nRETURNS %s\nAS\n%s", q(ref.Name), strings.Join(args, ", "), ret, strings.TrimSpace(src))), nil
@@ -449,8 +504,25 @@ WHERE rf.RDB$RELATION_NAME = ? AND rf.RDB$IDENTITY_TYPE IS NOT NULL`, ref.Name);
 			idents[r["name"]] = identitySQL(r)
 		}
 	}
+	// character set, collation and array bounds of the columns
+	exts, err := c.recs(ctx, `SELECT TRIM(rf.RDB$FIELD_NAME) AS name, `+fieldSQL+`, `+textSQL("rf")+`,
+       (SELECT LIST(fd.RDB$LOWER_BOUND || ':' || fd.RDB$UPPER_BOUND, ', ') FROM (SELECT x.RDB$LOWER_BOUND, x.RDB$UPPER_BOUND FROM RDB$FIELD_DIMENSIONS x
+          WHERE x.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE ORDER BY x.RDB$DIMENSION) fd) AS dims
+FROM RDB$RELATION_FIELDS rf JOIN RDB$FIELDS f ON f.RDB$FIELD_NAME = rf.RDB$FIELD_SOURCE WHERE rf.RDB$RELATION_NAME = ?`, ref.Name)
+	if err != nil {
+		return "", mapError(err)
+	}
+	ext := map[string]sqlbase.Rec{}
+	for _, r := range exts {
+		ext[r["name"]] = r
+	}
 	var defs []string
 	for _, col := range t.Columns {
+		cs, coll := charset(c.d, ext[col.Name])
+		if dims := ext[col.Name]["dims"]; dims != "" {
+			cs = " [" + dims + "]" + cs
+		}
+		col.Type += cs
 		s := "    " + q(col.Name) + " "
 		switch {
 		case col.Generated != "":
@@ -471,7 +543,7 @@ WHERE rf.RDB$RELATION_NAME = ? AND rf.RDB$IDENTITY_TYPE IS NOT NULL`, ref.Name);
 		if !col.Nullable {
 			s += " NOT NULL"
 		}
-		defs = append(defs, s)
+		defs = append(defs, s+coll)
 	}
 	list := func(cols []string) string {
 		out := make([]string, len(cols))
@@ -511,11 +583,33 @@ WHERE rf.RDB$RELATION_NAME = ? AND rf.RDB$IDENTITY_TYPE IS NOT NULL`, ref.Name);
 		defs = append(defs, s)
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE TABLE %s (\n%s\n);\n", q(ref.Name), strings.Join(defs, ",\n"))
+	create, commit := "CREATE TABLE", ""
+	switch rt, _ := c.one(ctx, "SELECT RDB$RELATION_TYPE FROM RDB$RELATIONS WHERE RDB$RELATION_NAME = ?", ref.Name); rt {
+	case "4":
+		create, commit = "CREATE GLOBAL TEMPORARY TABLE", " ON COMMIT PRESERVE ROWS"
+	case "5":
+		create, commit = "CREATE GLOBAL TEMPORARY TABLE", " ON COMMIT DELETE ROWS"
+	}
+	fmt.Fprintf(&b, "%s %s (\n%s\n)%s;\n", create, q(ref.Name), strings.Join(defs, ",\n"), commit)
 	// indexes created by constraints share the constraint name
 	cons, _ := c.strings(ctx, "SELECT TRIM(RDB$INDEX_NAME) FROM RDB$RELATION_CONSTRAINTS WHERE RDB$RELATION_NAME = ? AND RDB$INDEX_NAME IS NOT NULL", ref.Name)
 	for _, n := range cons {
 		backing[n] = true
+	}
+	inactive := map[string]bool{}
+	names, _ := c.strings(ctx, "SELECT TRIM(RDB$INDEX_NAME) FROM RDB$INDICES WHERE RDB$RELATION_NAME = ? AND RDB$INDEX_INACTIVE = 1", ref.Name)
+	for _, n := range names {
+		inactive[n] = true
+	}
+	conds := map[string]string{} // partial indexes: Firebird 5, the column does not exist before
+	if recs, err := c.recs(ctx, "SELECT TRIM(RDB$INDEX_NAME) AS name, RDB$CONDITION_SOURCE AS cond FROM RDB$INDICES WHERE RDB$RELATION_NAME = ? AND RDB$CONDITION_SOURCE IS NOT NULL", ref.Name); err == nil {
+		for _, r := range recs {
+			conds[r["name"]] = " WHERE " + stripKeyword(r["cond"], "WHERE")
+		}
+	}
+	isCol := map[string]bool{}
+	for _, col := range t.Columns {
+		isCol[col.Name] = true
 	}
 	for _, ix := range t.Indexes {
 		if backing[ix.Name] {
@@ -529,22 +623,40 @@ WHERE rf.RDB$RELATION_NAME = ? AND rf.RDB$IDENTITY_TYPE IS NOT NULL`, ref.Name);
 			u += "DESCENDING "
 		}
 		cols := "(" + list(ix.Columns) + ")"
-		if len(ix.Columns) == 1 && !isIdent(ix.Columns[0]) {
+		if len(ix.Columns) == 1 && !isCol[ix.Columns[0]] {
 			cols = "COMPUTED BY (" + strings.TrimSuffix(strings.TrimPrefix(ix.Columns[0], "("), ")") + ")"
 		}
-		fmt.Fprintf(&b, "\nCREATE %sINDEX %s ON %s %s;\n", u, q(ix.Name), q(ref.Name), cols)
-	}
-	if t.Comment != "" {
-		fmt.Fprintf(&b, "\nCOMMENT ON TABLE %s IS %s;\n", q(ref.Name), c.d.QuoteString(t.Comment))
-	}
-	if len(t.Triggers) > 0 {
-		var trg []string
-		for _, tr := range t.Triggers {
-			trg = append(trg, tr.Definition)
+		fmt.Fprintf(&b, "\nCREATE %sINDEX %s ON %s %s%s;\n", u, q(ix.Name), q(ref.Name), cols, conds[ix.Name])
+		if inactive[ix.Name] {
+			fmt.Fprintf(&b, "ALTER INDEX %s INACTIVE;\n", q(ix.Name))
 		}
-		b.WriteString("\n" + psql(trg...))
 	}
+	c.comments(&b, "TABLE", t)
+	triggersDDL(&b, t)
 	return b.String(), nil
+}
+
+// comments writes the comments of a table or view and of its columns.
+func (c *catalog) comments(b *strings.Builder, kind string, t *db.TableInfo) {
+	if t.Comment != "" {
+		fmt.Fprintf(b, "\nCOMMENT ON %s %s IS %s;\n", kind, c.d.Quote(t.Ref.Name), c.d.QuoteString(t.Comment))
+	}
+	for _, col := range t.Columns {
+		if col.Comment != "" {
+			fmt.Fprintf(b, "\nCOMMENT ON COLUMN %s.%s IS %s;\n", c.d.Quote(t.Ref.Name), c.d.Quote(col.Name), c.d.QuoteString(col.Comment))
+		}
+	}
+}
+
+func triggersDDL(b *strings.Builder, t *db.TableInfo) {
+	if len(t.Triggers) == 0 {
+		return
+	}
+	var trg []string
+	for _, tr := range t.Triggers {
+		trg = append(trg, tr.Definition)
+	}
+	b.WriteString("\n" + psql(trg...))
 }
 
 // identitySQL renders an identity clause from RDB$IDENTITY_TYPE (0 = ALWAYS,
@@ -565,15 +677,6 @@ func identitySQL(r sqlbase.Rec) string {
 		s += " (" + strings.Join(opts, " ") + ")"
 	}
 	return s
-}
-
-func isIdent(s string) bool {
-	for _, c := range s {
-		if !(c == '_' || c == '$' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
-			return false
-		}
-	}
-	return s != ""
 }
 
 func (c *catalog) Completion(ctx context.Context, _ db.ObjectRef) (map[string][]string, error) {

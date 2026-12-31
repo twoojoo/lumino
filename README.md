@@ -140,8 +140,10 @@ external drivers or client libraries to install.
 **Can I use it safely on production databases?**
 Connections can be marked read-only (writes are blocked) or protected: every write asks for
 confirmation, destructive statements must be confirmed by typing, and consoles start in manual
-transaction mode. These checks prevent mistakes, they are not a security boundary: SQL Server, for one,
-has no read-only sessions. To run scripts you don't trust, connect with a database user that can only read.
+transaction mode. These checks prevent mistakes, they are not a security boundary. On PostgreSQL, CockroachDB,
+MySQL, MariaDB and SQLite the database enforces read-only sessions too; on the others, SQL Server and ClickHouse
+included, only Lumino's checks block writes. For a guarantee of the server, or to run scripts you don't trust,
+connect with a database user that can only read.
 
 **Does the AI assistant send my data anywhere?**
 Only if you configure it, to the provider you choose (a local Ollama model works too). Its database

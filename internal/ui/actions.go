@@ -57,15 +57,20 @@ func (a *App) duplicateConn(id string) {
 		s := *c.SSH
 		n.SSH = &s
 	}
-	if pw, ok := secrets.Get(id, secrets.Password); ok {
-		_ = secrets.Set(n.ID, secrets.Password, pw, n.SavePassword)
-	}
-	if s, ok := secrets.Get(id, secrets.SSH); ok {
-		_ = secrets.Set(n.ID, secrets.SSH, s, n.SavePassword)
-	}
 	a.prefs.PutConn(n)
 	a.savePrefs()
-	a.openConnDialog(n.ID)
+	a.await(func() {
+		if pw, ok := secrets.Get(id, secrets.Password); ok {
+			_ = secrets.Set(n.ID, secrets.Password, pw, n.SavePassword)
+		}
+		if s, ok := secrets.Get(id, secrets.SSH); ok {
+			_ = secrets.Set(n.ID, secrets.SSH, s, n.SavePassword)
+		}
+	}, func() {
+		if _, ok := a.prefs.Conn(n.ID); ok {
+			a.openConnDialog(n.ID)
+		}
+	})
 }
 
 func (a *App) deleteConn(id string) {
@@ -82,7 +87,7 @@ func (a *App) deleteConn(id string) {
 		}
 		a.disconnect(id)
 		delete(a.conns, id)
-		secrets.DeleteAll(id)
+		a.await(func() { secrets.DeleteAll(id) }, func() {})
 		_ = history.Clear(id)
 		a.prefs.RemoveConn(id)
 		a.savePrefs()
@@ -174,7 +179,7 @@ func (a *App) generateDML(connID string, ref db.ObjectRef) {
 			return
 		}
 		b := cs.language().Templates(ref, info)
-		a.newConsole(connID, ref.Schema, b)
+		a.newConsoleIn(connID, ref.Catalog, ref.Schema, b)
 	})
 }
 
@@ -418,9 +423,24 @@ func (d *SaveQueryDialog) save() {
 	if d.anyConn {
 		q.ConnID = ""
 	}
+	if old, ok := d.app.prefs.SavedQuery(q); ok && old.SQL != q.SQL {
+		c := newConfirm(d.app, "Replace the saved query?", "A query named "+name+" is already saved, with a different text. Replacing it can't be undone.", true,
+			func(bool) { d.store(q) })
+		c.okLabel = "Replace"
+		c.onCancel = func() { // back to the name
+			d.focused = false
+			d.app.overlay = d
+		}
+		d.app.overlay = c
+		return
+	}
+	d.store(q)
+}
+
+func (d *SaveQueryDialog) store(q prefs.SavedQuery) {
 	d.app.prefs.SaveQuery(q)
 	d.app.savePrefs()
-	d.app.flash("Saved query "+name, false)
+	d.app.flash("Saved query "+q.Name, false)
 	d.done = true
 	d.onCancel = nil
 	if d.onSaved != nil {
@@ -503,7 +523,10 @@ func (a *App) openPalette() {
 	add := func(ic *widget.Icon, label string, f func()) { cmds = append(cmds, paletteCmd{label, ic, f}) }
 	cur := a.currentConn()
 	if cur != "" {
-		add(icConsole, "New console  ·  "+a.connState(cur).name(), func() { a.newConsole(cur, a.currentSchema(), "") })
+		add(icConsole, "New console  ·  "+a.connState(cur).name(), func() {
+			catalog, schema := a.currentPlace()
+			a.newConsoleIn(cur, catalog, schema, "")
+		})
 		add(icHistory, "Query history  ·  "+a.connState(cur).name(), func() { a.openHistory(cur) })
 	}
 	add(icBookmark, "Saved queries", a.openSavedQueries)
@@ -629,7 +652,8 @@ func (a *App) onKey(gtx C, e key.Event) {
 		a.openPalette()
 	case short && e.Name == "T":
 		if id := a.currentConn(); id != "" {
-			a.newConsole(id, a.currentSchema(), "")
+			catalog, schema := a.currentPlace()
+			a.newConsoleIn(id, catalog, schema, "")
 		} else {
 			a.flash("Select a connection first", true)
 		}

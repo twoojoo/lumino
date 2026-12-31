@@ -463,8 +463,8 @@ func (c *conn) LogStatement(op, log string, args ...string) (string, error) {
 		}
 		return command("consumer", "add", log, arg(0), "--deliver", pos), nil
 	case "setPosition":
-		if !isDigits(arg(1)) {
-			return "", errors.New("type the sequence to start again from")
+		if !isDigits(arg(1)) || strings.Trim(arg(1), "0") == "" { // the server takes 0 for the last acknowledged one
+			return "", errors.New("type the sequence to start again from (1 = the first message)")
 		}
 		return command("consumer", "reset", log, arg(0), "--seq", arg(1)), nil
 	case "deleteConsumer":

@@ -69,6 +69,17 @@ func commandKind(cmd bson.D) db.StmtKind {
 	}
 	name := cmd[0].Key
 	switch {
+	case name == "update":
+		if us, ok := fieldOr(cmd, "updates").(bson.A); ok {
+			for _, u := range us {
+				if ud, ok := u.(bson.D); ok && emptyFilter(fieldOr(ud, "q")) && fieldOr(ud, "multi") == true {
+					return db.StmtDestructive
+				}
+			}
+		}
+		return db.StmtWrite
+	case name == "renameCollection" && fieldOr(cmd, "dropTarget") == true:
+		return db.StmtDestructive // the collection of that name is lost
 	case name == "aggregate":
 		p, _ := field(cmd, "pipeline")
 		return pipelineKind(p)
@@ -151,9 +162,30 @@ func classify(st *statement) db.StmtKind {
 			return db.StmtDestructive // like DELETE / UPDATE without WHERE
 		}
 		return db.StmtWrite
+	case "update":
+		if o, ok := argAt(c.args, 2).(bson.D); ok && fieldOr(o, "multi") == true && emptyFilter(c.args[0]) {
+			return db.StmtDestructive
+		}
+		return db.StmtWrite
+	case "bulkWrite":
+		ops, _ := argAt(c.args, 0).(bson.A)
+		for _, op := range ops {
+			d, _ := op.(bson.D)
+			for _, e := range d {
+				if body, _ := e.Value.(bson.D); (e.Key == "deleteMany" || e.Key == "updateMany") && emptyFilter(fieldOr(body, "filter")) {
+					return db.StmtDestructive
+				}
+			}
+		}
+		return db.StmtWrite
 	case "drop":
 		return db.StmtDestructive
-	case "createIndex", "createIndexes", "ensureIndex", "dropIndex", "dropIndexes", "renameCollection":
+	case "renameCollection":
+		if argAt(c.args, 1) == true {
+			return db.StmtDestructive // the collection of that name is lost
+		}
+		return db.StmtDDL
+	case "createIndex", "createIndexes", "ensureIndex", "dropIndex", "dropIndexes":
 		return db.StmtDDL
 	}
 	if collReadMethods[c.name] {
@@ -165,7 +197,9 @@ func classify(st *statement) db.StmtKind {
 // ---- language ----
 
 // language is the console language of MongoDB connections.
-type language struct{}
+type language struct {
+	database string // the default one of the connection ("" = not connected)
+}
 
 var _ db.DocumentLanguage = (*language)(nil)
 
@@ -265,11 +299,11 @@ func (*language) Unfiltered(stmt string) bool {
 	}
 	c := st.calls[0]
 	switch c.name {
-	case "deleteMany", "remove", "updateMany":
+	case "deleteMany", "remove", "updateMany", "update", "bulkWrite":
 		return true
 	case "runCommand", "adminCommand":
 		d, ok := c.args[0].(bson.D)
-		return ok && len(d) > 0 && d[0].Key == "delete"
+		return ok && len(d) > 0 && (d[0].Key == "delete" || d[0].Key == "update")
 	}
 	return false
 }
@@ -356,7 +390,16 @@ func collExpr(ref db.ObjectRef) string {
 	if identRe.MatchString(ref.Name) && !dbProps[ref.Name] {
 		return "db." + ref.Name
 	}
-	return "db.getCollection(" + strconv.Quote(ref.Name) + ")"
+	return "db.getCollection(" + jsQuote(ref.Name) + ")"
+}
+
+// collOf is collExpr on the database of the collection: sessions start on
+// the default one of the connection.
+func (l *language) collOf(ref db.ObjectRef) string {
+	if l.database == "" || ref.Schema == "" || ref.Schema == l.database {
+		return collExpr(ref)
+	}
+	return dbExpr(ref.Schema) + strings.TrimPrefix(collExpr(ref), "db")
 }
 
 // dbProps are db members a collection name would shadow.
@@ -376,12 +419,12 @@ func (l *language) Browse(ref db.ObjectRef, q db.BrowseQuery) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := collExpr(ref) + ".find(" + f
+	s := l.collOf(ref) + ".find(" + f
 	if p := strings.TrimSpace(q.Projection); p != "" {
 		if err := l.ValidateProjection(p); err != nil {
 			return "", err
 		}
-		s += ", " + p
+		s += ", " + bare(p)
 	}
 	s += ")"
 	if len(q.Sort) > 0 {
@@ -571,14 +614,15 @@ func (*language) NewDocument(text string) ([]db.ColValue, error) {
 	}
 	vals := make([]db.ColValue, 0, len(d))
 	for _, e := range d {
-		vals = append(vals, db.ColValue{Column: e.Key, Kind: kindOf(e.Value), Value: db.Raw(shellLit(e.Value))})
+		// (a name with dots is not a path)
+		vals = append(vals, db.ColValue{Column: db.JoinFieldPath("", e.Key), Kind: kindOf(e.Value), Value: db.Raw(shellLit(e.Value))})
 	}
 	return vals, nil
 }
 
 // filterText validates a filter and returns its text ("{}" for none).
 func filterText(filter string) (string, error) {
-	f := strings.TrimSpace(filter)
+	f := bare(filter)
 	if f == "" {
 		return "{}", nil
 	}
@@ -596,9 +640,9 @@ func (l *language) Count(ref db.ObjectRef, filter string) (string, error) {
 		return "", err
 	}
 	if d, err := parseDocument(f); err == nil && len(d) == 0 {
-		return collExpr(ref) + ".estimatedDocumentCount()", nil
+		return l.collOf(ref) + ".estimatedDocumentCount()", nil
 	}
-	return collExpr(ref) + ".countDocuments(" + f + ")", nil
+	return l.collOf(ref) + ".countDocuments(" + f + ")", nil
 }
 
 // ValidateFilter accepts one filter document ($where and $function run
@@ -609,6 +653,12 @@ func (l *language) ValidateFilter(filter string) error {
 }
 
 func (l *language) EqualsFilter(field string, v any, k db.Kind) string {
+	// a value of unknown type is looked for with each one
+	if in := candidates(v, k); len(in) == 1 {
+		return shellLit(bson.D{{Key: field, Value: in[0]}})
+	} else if len(in) > 1 && k != db.KindBytes {
+		return shellLit(bson.D{{Key: field, Value: bson.D{{Key: "$in", Value: bson.A(in)}}}})
+	}
 	bv, err := toBSON(v, k, nil)
 	if err != nil {
 		bv = v
@@ -672,9 +722,9 @@ func (l *language) DropStatement(ref db.ObjectRef, truncate bool) (string, strin
 		if ref.Type == db.ObjView {
 			return "", "", false
 		}
-		return collExpr(ref) + ".deleteMany({})", "Delete all documents", true
+		return l.collOf(ref) + ".deleteMany({})", "Delete all documents", true
 	}
-	return collExpr(ref) + ".drop()", "Drop", true
+	return l.collOf(ref) + ".drop()", "Drop", true
 }
 
 // sample is a placeholder value of a field type for templates.
@@ -856,8 +906,23 @@ func pipelineUpdate(vals []db.ColValue, like func(string) any) (bson.A, error) {
 
 func noLike(string) any { return nil }
 
+// keyDoc renders the key of a change; the text of a mixed column is the
+// string it shows, or an ObjectId (resolveKey looks it up).
+func keyDoc(key []db.ColValue) bson.D {
+	d := changeDoc(key)
+	for i, cv := range key {
+		if s, ok := cv.Value.(string); ok && cv.Kind == db.KindOther {
+			d[i].Value = s
+			if id, err := bson.ObjectIDFromHex(s); err == nil {
+				d[i].Value = id
+			}
+		}
+	}
+	return d
+}
+
 func (l *language) RenderChange(ref db.ObjectRef, ch db.Change) string {
-	coll := collExpr(ref)
+	coll := l.collOf(ref)
 	switch ch.Op {
 	case db.OpInsert:
 		d, err := insertDoc(ch.Values, noLike)
@@ -871,9 +936,9 @@ func (l *language) RenderChange(ref db.ObjectRef, ch db.Change) string {
 		if err != nil {
 			return "// " + err.Error()
 		}
-		return coll + ".updateOne(" + shellLit(changeDoc(ch.Key)) + ", " + shellLit(upd) + ")"
+		return coll + ".updateOne(" + shellLit(keyDoc(ch.Key)) + ", " + shellLit(upd) + ")"
 	}
-	return coll + ".deleteOne(" + shellLit(changeDoc(ch.Key)) + ")"
+	return coll + ".deleteOne(" + shellLit(keyDoc(ch.Key)) + ")"
 }
 
 func (l *language) InsertText(ref db.ObjectRef, cols []db.Column, r db.Row) string {
@@ -886,7 +951,7 @@ func (l *language) InsertText(ref db.ObjectRef, cols []db.Column, r db.Row) stri
 		if err != nil {
 			return ""
 		}
-		d = append(d, bson.E{Key: cols[i].Name, Value: bv})
+		d = setPath(d, cols[i].Name, bv) // dotted columns are nested documents
 	}
 	return collExpr(ref) + ".insertOne(" + shellLit(d) + ");"
 }
@@ -901,10 +966,11 @@ func (*language) Explain(stmt string) (string, error) {
 	if st.kind != "coll" || st.method() != "find" && st.method() != "aggregate" {
 		return "", fmt.Errorf("only find and aggregate can be explained: %w", db.ErrNotSupported)
 	}
+	stmt = strings.TrimSpace(strings.TrimSuffix(bare(stmt), ";"))
 	if _, ok := hasCall(st, "explain"); ok {
-		return strings.TrimSuffix(strings.TrimSpace(stmt), ";"), nil
+		return stmt, nil
 	}
-	return strings.TrimSuffix(strings.TrimSpace(stmt), ";") + `.explain("queryPlanner")`, nil
+	return stmt + `.explain("queryPlanner")`, nil
 }
 
 // ColumnNames lists the keys and field references of a statement (the

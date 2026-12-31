@@ -67,6 +67,14 @@ func opOf(stmt, dbName string) (*codeOp, error) {
 		op.db = dbName
 	}
 	opts, _ := argAt(c.args, 2).(bson.D)
+	if err := exportable(c); err != nil {
+		return nil, err
+	}
+	if c.name != "find" && len(st.calls) > 1 {
+		if m := st.calls[len(st.calls)-1].name; m != "toArray" && m != "pretty" {
+			return nil, fmt.Errorf("%s() can't be exported", m)
+		}
+	}
 	switch c.name {
 	case "find", "findOne":
 		op.filter, op.projection = docOr(argAt(c.args, 0)), argAt(c.args, 1)
@@ -118,6 +126,27 @@ func opOf(stmt, dbName string) (*codeOp, error) {
 		return nil, fmt.Errorf("%s() can't be exported to code", c.name)
 	}
 	return op, nil
+}
+
+// exportable refuses the options that the generated code would silently
+// leave out (it would do something else).
+func exportable(c call) error {
+	i := 1
+	switch c.name {
+	case "find", "findOne", "distinct", "updateOne", "updateMany", "replaceOne":
+		i = 2
+	case "aggregate":
+		if _, isArr := argAt(c.args, 0).(bson.A); !isArr {
+			return nil // stages as arguments
+		}
+	}
+	opts, _ := argAt(c.args, i).(bson.D)
+	for _, e := range opts {
+		if e.Key != "upsert" || !strings.HasPrefix(c.name, "update") && c.name != "replaceOne" {
+			return fmt.Errorf("the option %s can't be exported", e.Key)
+		}
+	}
+	return nil
 }
 
 func (*language) GenerateCode(stmt, dbName, target string, program bool) (string, error) {
@@ -436,7 +465,7 @@ func nodeLit(b *strings.Builder, v any) {
 	case bool:
 		b.WriteString(strconv.FormatBool(x))
 	case string:
-		b.WriteString(strconv.Quote(x))
+		b.WriteString(jsQuote(x))
 	case int32:
 		b.WriteString(strconv.FormatInt(int64(x), 10))
 	case int64:
@@ -457,11 +486,15 @@ func nodeLit(b *strings.Builder, v any) {
 	case bson.Decimal128:
 		b.WriteString(`Decimal128.fromString("` + x.String() + `")`)
 	case bson.DateTime:
-		b.WriteString(`new Date("` + x.Time().UTC().Format("2006-01-02T15:04:05.000Z") + `")`)
+		if s, ok := isoDate(x); ok {
+			b.WriteString(`new Date("` + s + `")`)
+		} else {
+			fmt.Fprintf(b, "new Date(%d)", int64(x))
+		}
 	case bson.Binary:
 		fmt.Fprintf(b, `new Binary(Buffer.from("%s", "hex"), %d)`, hex.EncodeToString(x.Data), x.Subtype)
 	case bson.Regex:
-		fmt.Fprintf(b, "new BSONRegExp(%s, %s)", strconv.Quote(x.Pattern), strconv.Quote(x.Options))
+		fmt.Fprintf(b, "new BSONRegExp(%s, %s)", jsQuote(x.Pattern), jsQuote(x.Options))
 	case bson.Timestamp:
 		fmt.Fprintf(b, "new Timestamp({t: %d, i: %d})", x.T, x.I)
 	case bson.MinKey:
@@ -469,9 +502,9 @@ func nodeLit(b *strings.Builder, v any) {
 	case bson.MaxKey:
 		b.WriteString("new MaxKey()")
 	case bson.JavaScript:
-		fmt.Fprintf(b, "new Code(%s)", strconv.Quote(string(x)))
+		fmt.Fprintf(b, "new Code(%s)", jsQuote(string(x)))
 	default:
-		b.WriteString(strconv.Quote(shellLit(v)))
+		b.WriteString(jsQuote(shellLit(v)))
 	}
 }
 

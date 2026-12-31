@@ -53,7 +53,8 @@ type ConnDialog struct {
 	paramEds                                                map[string]*widget.Editor // Info.Params, by parameter
 	advanced, pwVisible                                     bool
 	secretOf                                                map[string]string // typed for the other authentications, by label
-	pwKnown                                                 bool              // a password was stored when the form opened
+	pwKnown, sshKnown                                       bool              // a password (SSH secret) was stored when the form opened
+	saving                                                  bool              // waiting for the keyring
 	testing                                                 bool
 	testMsg                                                 string
 	testOK                                                  bool
@@ -96,8 +97,8 @@ func (a *App) openConnDialog(id string) {
 			}
 		}
 		d.host.SetText("localhost")
+		d.initial = d.snapshot()
 	}
-	d.initial = d.snapshot()
 	a.overlay = d
 }
 
@@ -180,10 +181,6 @@ func (d *ConnDialog) load(c *db.Config) {
 	d.database.SetText(c.Database)
 	d.user.SetText(c.User)
 	d.file.SetText(c.File)
-	if pw, ok := secrets.Get(c.ID, secrets.Password); ok {
-		d.password.SetText(pw)
-		d.pwKnown = true
-	}
 	d.savePw = c.SavePassword
 	for i, m := range tlsModes {
 		if m == c.TLS.Mode {
@@ -206,9 +203,6 @@ func (d *ConnDialog) load(c *db.Config) {
 			if a == c.SSH.Auth {
 				d.sshAuth = i
 			}
-		}
-		if s, ok := secrets.Get(c.ID, secrets.SSH); ok {
-			d.sshSecret.SetText(s)
 		}
 	}
 	d.initSQL.SetText(c.InitSQL)
@@ -238,6 +232,31 @@ func (d *ConnDialog) load(c *db.Config) {
 	}
 	d.createFile = c.Param("create") == "true"
 	d.advanced = c.InitSQL != "" || len(ps) > 0
+	d.initial = d.snapshot()
+	d.loadSecrets(c.ID)
+}
+
+// loadSecrets fills the secrets of the connection, later when the keyring is
+// locked: what was typed meanwhile stays.
+func (d *ConnDialog) loadSecrets(id string) {
+	var pw, ssh string
+	var pwOK, sshOK bool
+	d.app.await(func() {
+		pw, pwOK = secrets.Get(id, secrets.Password)
+		ssh, sshOK = secrets.Get(id, secrets.SSH)
+	}, func() {
+		untouched := !d.unsaved()
+		d.pwKnown, d.sshKnown = pwOK, sshOK
+		if pwOK && d.password.Text() == "" {
+			d.password.SetText(pw)
+		}
+		if sshOK && d.sshSecret.Text() == "" {
+			d.sshSecret.SetText(ssh)
+		}
+		if untouched {
+			d.initial = d.snapshot()
+		}
+	})
 }
 
 // config builds the connection from the form (secrets included).
@@ -551,16 +570,29 @@ func (d *ConnDialog) Done() bool { return d.done }
 // save stores the connection and its secrets.
 func (d *ConnDialog) save(connect bool) {
 	a := d.app
+	if d.saving {
+		return
+	}
 	d.err = ""
 	c, err := d.config()
 	if err != nil {
 		d.err = err.Error()
 		return
 	}
-	if err := d.storeSecrets(&c); err != nil {
-		d.err = "Keyring: " + err.Error()
-		return
-	}
+	d.saving = true
+	store := d.secretWrites(&c)
+	a.await(func() { err = store() }, func() {
+		d.saving = false
+		if err != nil {
+			d.err = "Keyring: " + err.Error()
+			return
+		}
+		d.saved(c, connect)
+	})
+}
+
+func (d *ConnDialog) saved(c db.Config, connect bool) {
+	a := d.app
 	old, existed := a.prefs.Conn(c.ID)
 	changed := existed && connChanged(old, &c)
 	a.prefs.PutConn(c)
@@ -596,36 +628,61 @@ func (d *ConnDialog) save(connect bool) {
 //     (keyring cleared/unavailable): connect will ask;
 //   - not saved: a typed password is kept for the session; an empty field
 //     forgets it, so connect asks. Either way the keyring copy is removed.
-func (d *ConnDialog) storeSecrets(c *db.Config) error {
+func (d *ConnDialog) storeSecrets(c *db.Config) error { return d.secretWrites(c)() }
+
+// secretWrites returns the writes of storeSecrets, which may wait for the
+// keyring: they don't use the form, so they can run in background.
+func (d *ConnDialog) secretWrites(c *db.Config) func() error {
+	var writes []func() error
+	set := func(kind, value string, persist bool) {
+		writes = append(writes, func() error { return secrets.Set(c.ID, kind, value, persist) })
+	}
+	forget := func(kind string) {
+		writes = append(writes, func() error { secrets.Delete(c.ID, kind); return nil })
+	}
 	if d.info().Has(db.FieldPassword) {
 		switch {
 		case c.SavePassword && (c.Password != "" || d.pwKnown || d.editing == ""):
-			if err := secrets.Set(c.ID, secrets.Password, c.Password, true); err != nil {
-				return err
-			}
+			set(secrets.Password, c.Password, true)
 		case c.SavePassword:
 			// unknown and empty: leave it unset, connect asks
 		case c.Password != "":
-			if err := secrets.Set(c.ID, secrets.Password, c.Password, false); err != nil {
-				return err
-			}
+			set(secrets.Password, c.Password, false)
 		default:
-			secrets.Delete(c.ID, secrets.Password)
+			forget(secrets.Password)
 		}
 	}
 	persistSSH := c.SavePassword || !d.info().Has(db.FieldPassword)
 	switch {
 	case c.SSH != nil && c.SSH.Secret != "":
-		_ = secrets.Set(c.ID, secrets.SSH, c.SSH.Secret, persistSSH)
-	case !persistSSH:
-		secrets.Delete(c.ID, secrets.SSH) // "don't save" removes the keyring copy
+		secret := c.SSH.Secret
+		writes = append(writes, func() error { _ = secrets.Set(c.ID, secrets.SSH, secret, persistSSH); return nil })
+	case !persistSSH, c.SSH != nil && d.sshKnown:
+		forget(secrets.SSH) // "don't save" and a cleared field remove the keyring copy
 	}
-	return nil
+	return func() error {
+		for _, w := range writes {
+			if err := w(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
+// connChanged tells whether an open connection must be opened again (the
+// stored settings have no secrets: they aren't compared).
 func connChanged(a, b *db.Config) bool {
+	ssh := func(c *db.Config) string {
+		if c.SSH == nil {
+			return ""
+		}
+		s := *c.SSH
+		s.Secret = ""
+		return fmt.Sprint(s)
+	}
 	return a.Driver != b.Driver || a.Host != b.Host || a.Port != b.Port || a.Database != b.Database || a.User != b.User ||
-		a.File != b.File || a.TLS != b.TLS || fmt.Sprint(a.SSH) != fmt.Sprint(b.SSH) || fmt.Sprint(a.Params) != fmt.Sprint(b.Params) ||
+		a.File != b.File || a.TLS != b.TLS || ssh(a) != ssh(b) || fmt.Sprint(a.Params) != fmt.Sprint(b.Params) ||
 		a.InitSQL != b.InitSQL || a.ReadOnly != b.ReadOnly
 }
 

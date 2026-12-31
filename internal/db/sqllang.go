@@ -65,6 +65,18 @@ func (l *SQLLanguage) Terminate(stmt string) string {
 	if last = strings.TrimSpace(last); last == "/" || strings.EqualFold(last, "go") {
 		return stmt
 	}
+	toks := l.Tokens(stmt)
+	if sqlx.EndsInLineComment(stmt, l.D.Lex()) {
+		for i := len(toks) - 1; i >= 0; i-- {
+			if k := toks[i].Kind; k != sqlx.TSpace && k != sqlx.TComment {
+				if stmt[toks[i].Start:toks[i].End] == ";" {
+					return stmt
+				}
+				break
+			}
+		}
+		return stmt + "\n;" // not part of the comment
+	}
 	return stmt + ";"
 }
 

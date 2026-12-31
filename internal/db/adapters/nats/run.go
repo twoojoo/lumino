@@ -141,7 +141,7 @@ func consumerCall(verb, did string) func(context.Context, *conn, *call) (*result
 			}
 			if a.has("seq") {
 				n, err := strconv.ParseUint(a.flag("seq"), 10, 64)
-				if err != nil {
+				if err != nil || n == 0 { // 0 would mean the last acknowledged one
 					return nil, fmt.Errorf("--seq: %q is not a sequence", a.flag("seq"))
 				}
 				req["seq"] = n

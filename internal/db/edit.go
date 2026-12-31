@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // ChangeOp is a grid edit operation.
@@ -83,7 +84,7 @@ func StandardChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, 
 		if literal {
 			return wrap(cv.Kind, d.Literal(cv.Value, cv.Kind))
 		}
-		args = append(args, cv.Value)
+		args = append(args, bindValue(cv))
 		return wrap(cv.Kind, d.Placeholder(len(args)))
 	}
 	var b strings.Builder
@@ -112,6 +113,17 @@ func StandardChange(d Dialect, ref ObjectRef, ch Change, literal bool) (string, 
 		fmt.Fprintf(&b, "DELETE FROM %s WHERE %s", table, KeyWhere(d, ch.Key, val))
 	}
 	return b.String(), args
+}
+
+// bindValue is the value bound for cv. A time typed with an offset in a
+// column without time zone is written as reviewed, without the offset: a
+// driver converting to its own zone (MySQL) must find nothing to convert.
+func bindValue(cv ColValue) any {
+	t, ok := cv.Value.(time.Time)
+	if !ok || cv.Kind != KindDate && cv.Kind != KindTimestamp || t.Location() == time.UTC || t.Location().String() != "" {
+		return cv.Value
+	}
+	return time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.UTC)
 }
 
 // KeyWhere renders the row identification predicate.
@@ -156,9 +168,12 @@ func ApplyChanges(ctx context.Context, s Session, caps Capabilities, d Dialect, 
 		}
 	}
 	fail := func(err error) ([]ApplyResult, error) {
+		ctx := context.WithoutCancel(ctx) // undone also when cancelled
 		switch {
 		case own:
 			_ = s.Rollback(ctx)
+		case caps.Transactions && !s.TxActive():
+			// the database ended the transaction: the error says it
 		case sp:
 			if r, e := s.Execute(ctx, savepointSQL(d, "rollback")); e == nil {
 				r.Close()

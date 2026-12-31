@@ -47,3 +47,22 @@ func Quarantine(path string, cause error) string {
 	}
 	return dst
 }
+
+// AppendLine adds a line to a file, after a newline when the last line misses
+// it (cut by a crash, edited by hand).
+func AppendLine(path string, line []byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	b := make([]byte, 0, len(line)+2)
+	if st, err := f.Stat(); err == nil && st.Size() > 0 {
+		var end [1]byte
+		if _, err := f.ReadAt(end[:], st.Size()-1); err == nil && end[0] != '\n' {
+			b = append(b, '\n')
+		}
+	}
+	_, err = f.Write(append(append(b, line...), '\n'))
+	return err
+}

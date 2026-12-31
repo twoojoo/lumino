@@ -33,6 +33,9 @@ func FormatTime(t time.Time, k Kind) string {
 	case KindTime:
 		return frac("15:04:05")
 	case KindTimestampTZ:
+		if _, off := t.Zone(); off%60 != 0 {
+			t = t.UTC() // local mean time (old dates): offsets are written in minutes
+		}
 		s := frac("2006-01-02 15:04:05")
 		_, off := t.Zone()
 		sign := '+'
@@ -188,6 +191,9 @@ var timeLayouts = []string{
 	"2006-01-02 15:04:05.999999999-07:00",
 	"2006-01-02 15:04:05.999999999 -0700",
 	"2006-01-02 15:04:05.999999999 Z07:00",
+	"2006-01-02 15:04:05.999999999-07",
+	"2006-01-02 15:04:05.999999999 -07",
+	"2006-01-02T15:04:05.999999999-07",
 	"2006-01-02T15:04:05.999999999",
 	"2006-01-02 15:04:05.999999999",
 	"2006-01-02 15:04",
@@ -264,7 +270,14 @@ func ParseValue(s string, k Kind) (any, error) {
 		}
 		return t, nil
 	case KindDate, KindTimestamp, KindTimestampTZ:
-		return ParseTime(t, k)
+		v, err := ParseTime(t, k)
+		if err != nil {
+			return nil, err
+		}
+		if _, off := v.Zone(); k != KindTimestampTZ && v.Location() != time.UTC {
+			v = v.In(typedZone(off))
+		}
+		return v, nil
 	case KindBytes:
 		if h, ok := strings.CutPrefix(t, "0x"); ok {
 			b, err := hex.DecodeString(h)
@@ -299,6 +312,10 @@ func ParseValue(s string, k Kind) (any, error) {
 	}
 	return s, nil
 }
+
+// typedZone is the zone of a time typed with an offset in a column without
+// time zone: nameless, unlike the ones of drivers (see bindValue).
+func typedZone(off int) *time.Location { return time.FixedZone("", off) }
 
 // Normalize converts common driver values to the Row value set.
 func Normalize(v any) any {
@@ -415,7 +432,7 @@ func ParseVector(s string) (string, error) {
 		t = "[" + t + "]"
 	}
 	var xs []float64
-	if err := json.Unmarshal([]byte(t), &xs); err != nil {
+	if err := json.Unmarshal([]byte(t), &xs); err != nil || strings.Contains(t, "null") {
 		return "", fmt.Errorf("%q is not a vector of numbers ([1, 2.5, …])", s)
 	}
 	return FormatVector(xs), nil
