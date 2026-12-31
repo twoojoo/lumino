@@ -485,21 +485,25 @@ func (c *conn) KeyHistory(ctx context.Context, schema, key string) ([]db.KeyRevi
 		if r.Op == "put" {
 			r.Value = value(m.Data)
 		}
-		if size += len(m.Data); size > maxRead { // the last ones matter
-			for i := range out {
-				if v := out[i].Value; v != nil {
-					size -= int(out[i].Size)
-					out[i].Cut = true
-					out[i].Value = "(" + db.HumanBytes(out[i].Size) + " not loaded)"
-					break
-				}
-			}
-		}
+		size = cutHistory(out, size+len(m.Data), maxRead)
 		out = append(out, r)
 		return true
 	})
 	slices.Reverse(out)
 	return out, err
+}
+
+// cutHistory forgets the oldest values while there are more than limit
+// bytes of them (the last ones matter), and returns what is left.
+func cutHistory(out []db.KeyRevision, size, limit int) int {
+	for i := 0; i < len(out) && size > limit; i++ {
+		if r := &out[i]; r.Value != nil && !r.Cut {
+			size -= int(r.Size)
+			r.Cut = true
+			r.Value = "(" + db.HumanBytes(r.Size) + " not loaded)"
+		}
+	}
+	return size
 }
 
 func (c *conn) KeySpaceTraits(ctx context.Context, schema string) (db.KeySpaceTraits, error) {

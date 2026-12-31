@@ -166,7 +166,8 @@ func showConfig(m config) (string, error) {
 		}
 		s := v.String()
 		if len(s) < 120 { // short lists on a line
-			s = strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(s, "\n    ", " "), "\n  ", ""), "[ ", "[")
+			// texts hold no line ends: they stay as they are
+			s = strings.NewReplacer("[\n    ", "[", "\n    ", " ", "\n  ", "").Replace(s)
 		}
 		out.WriteString(s)
 	}

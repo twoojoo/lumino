@@ -2,8 +2,10 @@ package nats
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -206,7 +208,49 @@ func (*language) InsertText(ref db.ObjectRef, cols []db.Column, row db.Row) stri
 	if !ok1 || !ok2 || !printable(v) {
 		return ""
 	}
-	return (*conn)(nil).PublishStatement(str(s), str(v))
+	hs, ok := headersOf(at["headers"])
+	if !ok {
+		return ""
+	}
+	if len(hs) == 0 {
+		return (*conn)(nil).PublishStatement(str(s), str(v))
+	}
+	st, err := (*conn)(nil).MessageStatement(db.Message{Subject: str(s), Payload: v, Headers: hs}, false)
+	if err != nil {
+		return ""
+	}
+	return st
+}
+
+// headersOf reads what headersJSON wrote, without the headers that are
+// orders to the server (LogTraits.Control).
+func headersOf(v any) ([][2]string, bool) {
+	if v == nil {
+		return nil, true
+	}
+	var m map[string]any
+	if json.Unmarshal([]byte(str(v)), &m) != nil {
+		return nil, false
+	}
+	control := (*conn)(nil).LogTraits().Control
+	var out [][2]string
+	for _, k := range sortedKeys(m) {
+		if slices.ContainsFunc(control, func(p string) bool { return strings.HasPrefix(k, p) }) {
+			continue
+		}
+		l, many := m[k].([]any)
+		if !many {
+			l = []any{m[k]}
+		}
+		for _, x := range l {
+			s, ok := x.(string)
+			if !ok {
+				return nil, false
+			}
+			out = append(out, [2]string{k, s})
+		}
+	}
+	return out, true
 }
 func (*language) InsertFormat() (string, string) { return "NATS commands", "nats" }
 
