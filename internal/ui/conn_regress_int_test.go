@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -73,7 +75,10 @@ func TestLockedKeyringDoesNotBlockUI(t *testing.T) {
 	unlock = secrets.LockMock()
 	quick(t, unlock, "duplicate", func() { a.duplicateConn(cfg.ID); h.frame() })
 	unlock()
-	h.waitFor("copy", func() bool { c, ok := a.overlay.(*ConnDialog); return ok && c.editing != cfg.ID && c.password.Text() == "other" })
+	h.waitFor("copy", func() bool {
+		c, ok := a.overlay.(*ConnDialog)
+		return ok && c.editing != cfg.ID && c.password.Text() == "other"
+	})
 
 	// keys of the assistant
 	cfgAI := ai.ReadConfig()
@@ -169,4 +174,150 @@ func TestRestoreActiveTab(t *testing.T) {
 		t.Fatalf("active tab %d of %d", b.tabIdx, len(b.tabs))
 	}
 	a.tabs = a.tabs[1:]
+}
+
+// Enter in the pipeline of a change stream restarts it: the end of the old
+// stream must not stop the new one.
+func TestWatchRestart(t *testing.T) {
+	tg := dbtest.Targets()["mongo"]
+	tg.Schema = "lumino_watch_regress"
+	cfg := tg.Config
+	cfg.ID, cfg.Name, cfg.SavePassword = "watch-re", "watch restart", true
+	h := newHarness(t, []db.Config{cfg}, Options{Connection: cfg.Name})
+	a := h.a
+	h.waitFor("console", func() bool { return h.console() != nil && a.connState(cfg.ID).status == stReady })
+	s, err := a.connState(cfg.ID).conn.Session(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.SetCurrentSchema(context.Background(), tg.Schema); err != nil {
+		t.Fatal(err)
+	}
+	run := func(q string) {
+		t.Helper()
+		if _, _, err := dbtest.Query(context.Background(), s, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer run(`db.dropDatabase()`)
+	run(`db.w.insertOne({n: 0})`)
+
+	a.openWatch(cfg.ID, db.ObjectRef{Schema: tg.Schema, Name: "w", Type: db.ObjCollection})
+	wt := a.activeTab().(*WatchTab)
+	h.waitFor("watching", func() bool { return wt.open })
+	wt.filter.OnSubmit()
+	h.waitFor("watching again", func() bool { return wt.open || wt.err != nil })
+	h.settle(500 * time.Millisecond)
+	if wt.cancel == nil || wt.err != nil {
+		t.Fatalf("the new stream was stopped with the old one: %v", wt.err)
+	}
+	run(`db.w.insertOne({_id: "first", n: 1})`)
+	h.waitFor("event", func() bool { return len(wt.rs.rows) == 1 })
+
+	// the selected change stays selected when others come before it
+	wt.grid.SelectCell(0, 2)
+	run(`db.w.insertMany([{_id: "a"}, {_id: "b"}, {_id: "c"}])`)
+	h.waitFor("events", func() bool { return len(wt.rs.rows) == 4 })
+	r, ok := wt.grid.Selection()
+	if !ok || !strings.Contains(fmt.Sprint(wt.rs.rows[r.r0][2]), "first") {
+		t.Fatalf("selected row %+v of %v", r, wt.rs.rows)
+	}
+	if !strings.Contains(fmt.Sprint(wt.rs.rows[0][2]), "c") {
+		t.Fatalf("order %v", wt.rs.rows)
+	}
+}
+
+// fakeConn is a connection whose metadata and messages are scripted.
+type fakeConn struct {
+	db.Conn
+	cat       db.Catalog
+	subscribe func(ctx context.Context, ready func(), fn func(db.Message)) error
+}
+
+func (c *fakeConn) Catalog() db.Catalog {
+	if c.cat != nil {
+		return c.cat
+	}
+	return c.Conn.Catalog()
+}
+func (c *fakeConn) Subscribe(ctx context.Context, _ string, _ []string, ready func(), fn func(db.Message)) error {
+	return c.subscribe(ctx, ready, fn)
+}
+func (c *fakeConn) Channels(context.Context) ([]db.LiveChannel, error) { return nil, nil }
+func (c *fakeConn) PublishStatement(string, string) string             { return "" }
+func (c *fakeConn) SubjectHint() string                                { return "" }
+func (c *fakeConn) SubjectPresets(string) [][2]string                  { return nil }
+
+type fakeCatalog struct {
+	db.Catalog
+	table func(ref db.ObjectRef) (*db.TableInfo, error)
+}
+
+func (c *fakeCatalog) Table(_ context.Context, ref db.ObjectRef) (*db.TableInfo, error) {
+	return c.table(ref)
+}
+
+func liteHarness(t *testing.T) (*harness, *connState) {
+	h := newHarness(t, []db.Config{{ID: "lite", Name: "local sqlite", Driver: "sqlite", File: sqliteFixture(t, 3)}}, Options{Connection: "local sqlite"})
+	h.waitFor("console", func() bool { return h.console() != nil && h.a.connState("lite").status == stReady })
+	return h, h.a.connState("lite")
+}
+
+// The last messages before a subscription fails are shown.
+func TestLiveErrorKeepsLastMessages(t *testing.T) {
+	h, cs := liteHarness(t)
+	cs.conn = &fakeConn{Conn: cs.conn, subscribe: func(ctx context.Context, ready func(), fn func(db.Message)) error {
+		ready()
+		fn(db.Message{Subject: "orders", Payload: "last words"})
+		return errors.New("connection lost")
+	}}
+	lt := h.a.openLive("lite", "")
+	lt.start("orders")
+	h.waitFor("error", func() bool { return lt.err != nil })
+	h.settle(200 * time.Millisecond)
+	if len(lt.list.msgs) != 1 {
+		t.Fatalf("%d messages shown, the subscription received 1", len(lt.list.msgs))
+	}
+}
+
+// A description asked twice at once (tree and menu) that fails can be loaded
+// again: the tree must not show it as loading forever.
+func TestFailedTableLoadEnds(t *testing.T) {
+	h, cs := liteHarness(t)
+	release := make(chan struct{})
+	cs.conn = &fakeConn{Conn: cs.conn, cat: &fakeCatalog{Catalog: cs.conn.Catalog(), table: func(db.ObjectRef) (*db.TableInfo, error) {
+		<-release
+		return nil, errors.New("timeout")
+	}}}
+	ref := db.ObjectRef{Schema: "main", Name: "items", Type: db.ObjTable}
+	cs.loadTable(ref, nil)
+	failed := false
+	cs.loadTable(ref, func(_ *db.TableInfo, err error) { failed = err != nil })
+	close(release)
+	h.waitFor("failure", func() bool { return failed })
+	h.settle(100 * time.Millisecond)
+	if cs.loading[tableKey(ref)] || cs.errs[tableKey(ref)] == nil {
+		t.Fatalf("still loading: %v, error %v", cs.loading[tableKey(ref)], cs.errs[tableKey(ref)])
+	}
+}
+
+// Refreshing a catalog forgets the schemas whose objects aren't loaded too.
+func TestRefreshCatalogForgetsEverything(t *testing.T) {
+	h, cs := liteHarness(t)
+	h.settle(300 * time.Millisecond)
+	k := metaKey{"cat", "sales"}
+	ref := db.ObjectRef{Catalog: "cat", Schema: "sales", Name: "orders", Type: db.ObjTable}
+	cs.tables[ref] = &db.TableInfo{}
+	cs.completion[k] = map[string][]string{"orders": {"old"}}
+	other := "objects:cat\x00broken"
+	cs.errs[other] = errors.New("denied")
+	cs.completion[metaKey{"cat2", "x"}] = map[string][]string{}
+	cs.refreshCatalog("cat")
+	if cs.tables[ref] != nil || cs.completion[k] != nil || cs.errs[other] != nil {
+		t.Fatalf("stale after the refresh: table %v completion %v error %v", cs.tables[ref], cs.completion[k], cs.errs[other])
+	}
+	if cs.completion[metaKey{"cat2", "x"}] == nil {
+		t.Fatal("another catalog forgotten")
+	}
 }

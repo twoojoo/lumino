@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 
@@ -452,8 +453,15 @@ func (cs *connState) loadTable(ref db.ObjectRef, then func(*db.TableInfo, error)
 					then(nil, errors.New("connection was reset"))
 					return
 				}
-				if err == nil && cs.loadSeq[k] == seq {
-					cs.tables[ref] = t // cached unless refreshed meanwhile
+				if cs.loadSeq[k] == seq { // cached unless refreshed meanwhile
+					delete(cs.loadSeq, k)
+					if err == nil {
+						cs.tables[ref] = t
+						delete(cs.errs, k)
+					} else if cs.loading[k] { // the tree waits: this load replaced its own
+						cs.errs[k] = err
+					}
+					delete(cs.loading, k)
 				}
 				then(t, err)
 			})
@@ -518,11 +526,13 @@ func (cs *connState) refreshSchema(k metaKey) {
 func (cs *connState) refreshCatalog(cat string) {
 	delete(cs.schemas, cat)
 	cs.forget("schemas:"+cat, true)
-	for k := range cs.objects {
-		if k.catalog == cat {
-			cs.refreshSchema(k)
-		}
+	for _, kind := range []string{"objects:", "completion:", "fields:", "table:"} {
+		cs.forget(kind+cat+"\x00", false)
 	}
+	in := func(k metaKey) bool { return k.catalog == cat }
+	maps.DeleteFunc(cs.objects, func(k metaKey, _ []db.Object) bool { return in(k) })
+	maps.DeleteFunc(cs.completion, func(k metaKey, _ map[string][]string) bool { return in(k) })
+	maps.DeleteFunc(cs.tables, func(r db.ObjectRef, _ *db.TableInfo) bool { return in(keyOf(r)) })
 }
 
 // refreshAll forgets every cached object.
