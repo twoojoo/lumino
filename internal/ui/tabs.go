@@ -298,12 +298,16 @@ func (a *App) restoreTabs() {
 // saveWorkspace persists open tabs and console text.
 func (a *App) saveWorkspace() {
 	var st []prefs.TabState
-	for _, t := range a.tabs {
+	active := 0 // among the saved tabs: the active one, or the closest before it
+	for i, t := range a.tabs {
 		if s := t.State(); s.Kind != "" {
 			st = append(st, s)
+			if i <= a.tabIdx {
+				active = len(st) - 1
+			}
 		}
 	}
-	a.prefs.Tabs, a.prefs.ActiveTab = st, a.tabIdx
+	a.prefs.Tabs, a.prefs.ActiveTab = st, active
 	a.prefs.Expanded = a.sidebar.expandedKeys()
 	a.savePrefs()
 }
@@ -331,7 +335,8 @@ func (a *App) layoutTabs(gtx C) D {
 	a.middleClickTabs(gtx)
 	if a.newTabBtn.Clicked(gtx) {
 		if id := a.currentConn(); id != "" {
-			a.newConsole(id, a.currentSchema(), "")
+			catalog, schema := a.currentPlace()
+			a.newConsoleIn(id, catalog, schema, "")
 		}
 	}
 	sz := image.Pt(gtx.Constraints.Max.X, h)
@@ -482,12 +487,20 @@ func (a *App) connColor(id string) colorNRGBA {
 	return pal.Accent
 }
 
-// currentSchema is the schema of the active console or the selection.
-func (a *App) currentSchema() string {
-	if t, ok := a.activeTab().(*ConsoleTab); ok {
-		return t.schema
+// currentPlace is the catalog and schema of a new console on currentConn.
+func (a *App) currentPlace() (catalog, schema string) {
+	t := a.activeTab()
+	if c, ok := t.(*ConsoleTab); ok {
+		return c.catalog, c.schema
 	}
-	return a.sidebar.selectedSchema()
+	// the selection of the tree may be on another connection
+	if r, ok := a.sidebar.selectedRow(); ok && (t == nil || r.connID == t.ConnID()) {
+		return r.ref.Catalog, r.ref.Schema
+	}
+	if tt, ok := t.(*TableTab); ok {
+		return tt.ref.Catalog, tt.ref.Schema
+	}
+	return "", ""
 }
 
 // requestClose asks before quitting with open transactions or unsaved

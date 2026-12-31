@@ -179,7 +179,7 @@ func (a *App) generateDML(connID string, ref db.ObjectRef) {
 			return
 		}
 		b := cs.language().Templates(ref, info)
-		a.newConsole(connID, ref.Schema, b)
+		a.newConsoleIn(connID, ref.Catalog, ref.Schema, b)
 	})
 }
 
@@ -508,7 +508,10 @@ func (a *App) openPalette() {
 	add := func(ic *widget.Icon, label string, f func()) { cmds = append(cmds, paletteCmd{label, ic, f}) }
 	cur := a.currentConn()
 	if cur != "" {
-		add(icConsole, "New console  ·  "+a.connState(cur).name(), func() { a.newConsole(cur, a.currentSchema(), "") })
+		add(icConsole, "New console  ·  "+a.connState(cur).name(), func() {
+			catalog, schema := a.currentPlace()
+			a.newConsoleIn(cur, catalog, schema, "")
+		})
 		add(icHistory, "Query history  ·  "+a.connState(cur).name(), func() { a.openHistory(cur) })
 	}
 	add(icBookmark, "Saved queries", a.openSavedQueries)
@@ -634,7 +637,8 @@ func (a *App) onKey(gtx C, e key.Event) {
 		a.openPalette()
 	case short && e.Name == "T":
 		if id := a.currentConn(); id != "" {
-			a.newConsole(id, a.currentSchema(), "")
+			catalog, schema := a.currentPlace()
+			a.newConsoleIn(id, catalog, schema, "")
 		} else {
 			a.flash("Select a connection first", true)
 		}

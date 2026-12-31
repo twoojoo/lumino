@@ -143,13 +143,6 @@ func (s *Sidebar) selectedConn() string {
 	return ""
 }
 
-func (s *Sidebar) selectedSchema() string {
-	if r, ok := s.selectedRow(); ok {
-		return r.ref.Schema
-	}
-	return ""
-}
-
 // folderOrder is the default order of the object folders (Info.Folders
 // overrides it); objects of other types are not shown.
 var folderOrder = []db.ObjectType{db.ObjCollection, db.ObjTable, db.ObjView, db.ObjMatView, db.ObjFunction, db.ObjProcedure, db.ObjPackage, db.ObjSequence}
@@ -958,7 +951,7 @@ func (s *Sidebar) contextMenu(r treeRow) {
 		if (ref.Type.Relation() || ownView(ref.Type)) && connected {
 			openLabel, tmplLabel := lang.MenuLabels()
 			add(icConsole, openLabel, "", false, func() {
-				a.newConsole(r.connID, ref.Schema, lang.OpenTemplate(ref)+"\n")
+				a.newConsoleIn(r.connID, ref.Catalog, ref.Schema, lang.OpenTemplate(ref)+"\n")
 			})
 			add(icConsole, tmplLabel, "", false, func() { a.generateDML(r.connID, ref) })
 		}

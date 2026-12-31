@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -45,6 +46,8 @@ type chatItem struct {
 	running  bool
 	prop     *ai.Proposal
 	connID   string // where the proposal was made
+	catalog  string
+	schema   string
 	state    int
 	result   string
 	expanded bool
@@ -233,6 +236,17 @@ func (p *AIPanel) sendTo(connID, text string) {
 	}
 	p.input.SetText("")
 	p.running = true
+	catalog := ""
+	switch t := a.activeTab().(type) {
+	case *ConsoleTab:
+		if t.connID == cs.id {
+			catalog = t.catalog
+		}
+	case *TableTab:
+		if t.connID == cs.id {
+			catalog = t.ref.Catalog
+		}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	p.cancel = cancel
 	p.runSeq++
@@ -241,7 +255,7 @@ func (p *AIPanel) sendTo(connID, text string) {
 		a.post(func() {
 			if seq == p.runSeq {
 				if e.Kind == ai.EvProposal {
-					p.add(&chatItem{kind: chatProposal, prop: e.Proposal, connID: connID})
+					p.add(&chatItem{kind: chatProposal, prop: e.Proposal, connID: connID, catalog: catalog, schema: ci.Schema})
 					return
 				}
 				p.onEvent(e)
@@ -305,7 +319,14 @@ func (p *AIPanel) insert(it *chatItem) {
 		a.flash("The connection of this proposal was deleted", true)
 		return
 	}
-	a.insertInConsole(it.connID, it.prop.SQL, "")
+	// never in a console on another schema: the same names may exist there
+	cs := a.connState(it.connID)
+	t, ok := a.activeTab().(*ConsoleTab)
+	if ok && t.connID == it.connID && (it.schema == "" || t.catalog == it.catalog && cmp.Or(t.schema, cs.defaultSchema(t.catalog)) == it.schema) {
+		a.insertInConsole(it.connID, it.prop.SQL, "")
+	} else {
+		a.newConsoleIn(it.connID, it.catalog, it.schema, cs.language().Terminate(it.prop.SQL)+"\n")
+	}
 	it.state = propDone
 	p.notes = append(p.notes, "the user inserted your proposed SQL in the console (not necessarily executed)")
 }
