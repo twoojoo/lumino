@@ -232,6 +232,9 @@ func (s *Session) recover(ctx context.Context, err error) error {
 	if !isConnLost(err) {
 		return err
 	}
+	if s.tx != nil {
+		_ = s.tx.Rollback() // Close waits for the end of the transaction
+	}
 	if s.conn != nil {
 		s.conn.Close()
 	}

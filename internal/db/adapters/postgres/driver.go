@@ -319,6 +319,10 @@ func refuseCopy(stmt string) error {
 // convert fixes values the driver can't represent faithfully.
 func convert(col *db.Column, v any) any {
 	switch x := v.(type) {
+	case []byte:
+		if col.Kind != db.KindBytes {
+			return string(x) // json, jsonb and xml: a binary literal wouldn't fit them
+		}
 	case float64:
 		if col.DBType == "FLOAT4" {
 			return float32(x) // widened by database/sql: 0.1 was 0.10000000149011612

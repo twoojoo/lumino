@@ -177,3 +177,48 @@ func TestPgCatalogRegressTableState(t *testing.T) {
 		`DISABLE TRIGGER "Dis"`, "WITH (fillfactor=70)")
 	pgcRoundTrip(t, conn, s, sch, "r", db.ObjTable, "DROP TABLE "+sch+".r")
 }
+
+// Exported INSERTs of json, jsonb and xml columns failed (binary literals
+// cast to jsonb), and a json column lost its duplicate keys and their order.
+func TestPostgresRegressInsertText(t *testing.T) {
+	conn, s := pgrOpen(t, "postgres", nil)
+	const sch = "pgh_ins"
+	pgrSchema(t, s, sch)
+	pgrExec(t, s, "CREATE TABLE "+sch+".a (id int, j json, b jsonb, x xml)")
+	pgrExec(t, s, "CREATE TABLE "+sch+".b (LIKE "+sch+".a)")
+	pgrExec(t, s, `INSERT INTO `+sch+`.a VALUES (1, '{"b":1,  "a":1,"a":2}', '{"k":"it''s"}', '<a>x</a>')`)
+	cols, rows, err := dbtest.Query(context.Background(), s, "SELECT * FROM "+sch+".a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := db.ObjectRef{Schema: sch, Name: "b", Type: db.ObjTable}
+	pgrExec(t, s, conn.Language().InsertText(ref, cols, rows[0]))
+	if pgrScalar(t, s, "SELECT r1::text = r2::text FROM "+sch+".a r1, "+sch+".b r2") != "true" {
+		t.Errorf("the copy differs: %s", pgrScalar(t, s, "SELECT r2::text FROM "+sch+".b r2"))
+	}
+}
+
+// The text of a money value is accepted back (duplicated rows, paste).
+func TestPostgresRegressMoney(t *testing.T) {
+	conn, s := pgrOpen(t, "postgres", nil)
+	const sch = "pgh_money"
+	pgrSchema(t, s, sch)
+	pgrExec(t, s, "CREATE TABLE "+sch+".t (id int PRIMARY KEY, m money)")
+	pgrExec(t, s, "INSERT INTO "+sch+".t VALUES (1, -1234.5)")
+	cols, rows, err := dbtest.Query(context.Background(), s, "SELECT m FROM "+sch+".t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kind := pgcTable(t, conn, sch, "t").Columns[1].Kind
+	v, err := db.EditValue(rows[0][0], cols[0].Kind, kind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Apply(context.Background(), s, conn, db.ObjectRef{Schema: sch, Name: "t", Type: db.ObjTable}, []db.Change{{Op: db.OpInsert,
+		Values: []db.ColValue{{Column: "id", Kind: db.KindInt, Value: int64(2)}, {Column: "m", Kind: kind, Value: v}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := pgrScalar(t, s, "SELECT count(DISTINCT m) FROM "+sch+".t"); n != "1" {
+		t.Error("another amount was saved")
+	}
+}

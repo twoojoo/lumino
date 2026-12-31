@@ -115,7 +115,8 @@ func NewDialect() *Dialect {
 	return d
 }
 
-// Literal adds casts for JSON and UUID values.
+// Literal adds a cast for UUID values. JSON has none: a jsonb cast would
+// reorder and deduplicate the keys of a json column.
 func (d *Dialect) Literal(v any, k db.Kind) string {
 	if f, ok := v.(float64); ok && float64(float32(f)) != f {
 		// quoted, it takes the type of the column: a real 0.1 isn't equal
@@ -126,10 +127,7 @@ func (d *Dialect) Literal(v any, k db.Kind) string {
 	if v == nil {
 		return s
 	}
-	switch k {
-	case db.KindJSON:
-		return s + "::jsonb"
-	case db.KindUUID:
+	if k == db.KindUUID {
 		return s + "::uuid"
 	}
 	return s
@@ -146,7 +144,7 @@ func KindOf(t string) db.Kind {
 		return db.KindInt
 	case "FLOAT4", "FLOAT8", "REAL", "DOUBLE PRECISION", "FLOAT":
 		return db.KindFloat
-	case "NUMERIC", "DECIMAL", "MONEY":
+	case "NUMERIC", "DECIMAL":
 		return db.KindDecimal
 	case "BOOL", "BOOLEAN":
 		return db.KindBool
@@ -169,7 +167,7 @@ func KindOf(t string) db.Kind {
 		return db.KindJSON
 	case "UUID":
 		return db.KindUUID
-	case "TEXT", "VARCHAR", "BPCHAR", "CHAR", "NAME", "CITEXT", "XML", "INET", "CIDR", "MACADDR":
+	case "TEXT", "VARCHAR", "BPCHAR", "CHAR", "NAME", "CITEXT", "XML", "INET", "CIDR", "MACADDR", "MONEY":
 		return db.KindText
 	}
 	return db.KindOther
@@ -189,7 +187,7 @@ func KindOfFormatted(t string) db.Kind {
 		return db.KindInt
 	case l == "real" || l == "double precision":
 		return db.KindFloat
-	case l == "numeric" || l == "money":
+	case l == "numeric":
 		return db.KindDecimal
 	case l == "boolean":
 		return db.KindBool
@@ -211,7 +209,7 @@ func KindOfFormatted(t string) db.Kind {
 		return db.KindJSON
 	case l == "uuid":
 		return db.KindUUID
-	case strings.HasPrefix(l, "character") || l == "text" || l == "name" || l == "citext" || l == "inet" || l == "cidr":
+	case strings.HasPrefix(l, "character") || l == "text" || l == "name" || l == "citext" || l == "money" || l == "inet" || l == "cidr":
 		return db.KindText
 	}
 	return db.KindOther
