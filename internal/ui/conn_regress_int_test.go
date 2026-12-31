@@ -321,3 +321,34 @@ func TestRefreshCatalogForgetsEverything(t *testing.T) {
 		t.Fatal("another catalog forgotten")
 	}
 }
+
+// The models of a provider that answers late aren't offered for the one
+// selected meanwhile.
+func TestModelsOfAnotherProvider(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"object":"list","data":[{"id":"slow-model","object":"model"}]}`)
+	}))
+	defer srv.Close()
+	h := newHarness(t, nil, Options{})
+	s := newAISettings(h.a, h.a.ai)
+	h.a.overlay = s
+	s.load("custom")
+	s.baseURL.SetText(srv.URL)
+	s.fetchModels()
+	s.load("ollama")
+	if s.loading {
+		t.Error("still loading the models of the provider left")
+	}
+	close(release)
+	h.settle(500 * time.Millisecond)
+	if len(s.models) != 0 {
+		t.Fatalf("models %q offered for %s", s.models, s.sel)
+	}
+	s.load("custom")
+	s.baseURL.SetText(srv.URL)
+	s.fetchModels()
+	h.waitFor("models", func() bool { return len(s.models) == 1 && !s.loading })
+}

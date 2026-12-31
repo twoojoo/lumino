@@ -742,6 +742,7 @@ type AISettings struct {
 	ctxOn     bool
 	queriesOn bool
 	connID    string
+	gen       int // of the list of models
 	provBtns  map[string]*widget.Clickable
 	modelBtn  []widget.Clickable
 	list      widget.List
@@ -787,7 +788,8 @@ func (s *AISettings) load(id string) {
 	s.model.SetText(m)
 	s.baseURL.SetText(u)
 	s.apiKey.SetText(pc.APIKey)
-	s.models, s.err = nil, ""
+	s.models, s.err, s.loading = nil, "", false
+	s.gen++ // the models being listed are of another provider
 }
 
 func (s *AISettings) current() (ai.Preset, ai.ProviderConfig) {
@@ -816,12 +818,17 @@ func (s *AISettings) fetchModels() {
 		return
 	}
 	s.loading, s.err = true, ""
+	s.gen++
+	gen := s.gen
 	a := s.app
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		mm, err := prov.Models(ctx)
 		a.post(func() {
+			if gen != s.gen {
+				return
+			}
 			s.loading = false
 			if err != nil {
 				s.err = "could not list models: " + err.Error()
