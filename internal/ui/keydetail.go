@@ -151,6 +151,11 @@ func (d *keyDetail) open(key string) {
 		d.filter.SetText("")
 		d.data = nil // the elements of another key
 		d.facts = nil
+		d.typ, d.info = db.KeyType{}, db.KeyInfo{TTL: db.NoTTL, Size: -1}
+		if e := d.t.keys[key]; e != nil { // what the list knows, until it is read
+			d.info, d.at = e.KeyInfo, e.at
+			d.typ, _ = d.t.typeOf(e.Type)
+		}
 	}
 	d.key, d.opened, d.create, d.hist = key, true, false, nil
 	d.read(false)
@@ -533,6 +538,9 @@ func (d *keyDetail) editTTL() {
 		d.a.overlay = newMessage(d.a, "No expiration for single keys", why, false)
 		return
 	}
+	if !d.isRead() {
+		return
+	}
 	cur := ""
 	if left := d.ttlLeft(); left >= 0 {
 		cur = db.FormatTTL(left)
@@ -546,6 +554,15 @@ func (d *keyDetail) editTTL() {
 		return nil
 	}, plainField("Expires in (empty = never)", "90s, 15m, 36h, 7d…", cur, false))
 	d.a.overlay = f
+}
+
+// isRead tells (and says) whether the key shown was read: the edits compare
+// its version.
+func (d *keyDetail) isRead() bool {
+	if d.data == nil {
+		d.a.flash("The key wasn't read yet: wait or refresh it", true)
+	}
+	return d.data != nil
 }
 
 // copyKey writes the value under a new name, where renaming isn't safe.
@@ -572,6 +589,9 @@ func (d *keyDetail) copyKey(why string) {
 func (d *keyDetail) rename() {
 	if why := d.t.traits.NoRename; why != "" {
 		d.copyKey(why)
+		return
+	}
+	if !d.isRead() {
 		return
 	}
 	old := d.key
