@@ -345,8 +345,19 @@ WHERE n.nspname = $1 AND p.proname = $2 AND pg_catalog.pg_get_function_identity_
 		if r.Bool("cycle") {
 			cyc = "CYCLE"
 		}
-		return fmt.Sprintf("CREATE SEQUENCE %s\n    AS %s\n    INCREMENT BY %s\n    MINVALUE %s\n    MAXVALUE %s\n    START WITH %s\n    CACHE %s\n    %s;\n",
-			c.D.Qualified(ref), r["data_type"], r["increment_by"], r["min_value"], r["max_value"], r["start_value"], r["cache_size"], cyc), nil
+		var b strings.Builder
+		fmt.Fprintf(&b, "CREATE SEQUENCE %s\n    AS %s\n    INCREMENT BY %s\n    MINVALUE %s\n    MAXVALUE %s\n    START WITH %s\n    CACHE %s\n    %s;\n",
+			c.D.Qualified(ref), r["data_type"], r["increment_by"], r["min_value"], r["max_value"], r["start_value"], r["cache_size"], cyc)
+		if !c.Cockroach {
+			oid, err := c.oid(ctx, ref)
+			if err != nil {
+				return "", err
+			}
+			if err := c.grantsDDL(ctx, &b, oid, ref); err != nil {
+				return "", err
+			}
+		}
+		return b.String(), nil
 	}
 	return c.tableDDL(ctx, ref)
 }

@@ -258,6 +258,12 @@ ORDER BY CASE con.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN '
 	if err := c.rowSecurityDDL(ctx, &b, oid, ref); err != nil {
 		return "", err
 	}
+	if err := c.columnsDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
+	}
+	if err := c.rulesDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
+	}
 	for _, s := range owned {
 		fmt.Fprintf(&b, "\nALTER SEQUENCE %s OWNED BY %s.%s;\n", c.D.Qualified(s.ref), c.D.Qualified(ref), c.D.Quote(s.col))
 	}
@@ -268,6 +274,9 @@ ORDER BY CASE con.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 WHEN '
 		if col.Comment != "" {
 			fmt.Fprintf(&b, "COMMENT ON COLUMN %s.%s IS %s;\n", c.D.Qualified(ref), c.D.Quote(col.Name), c.D.QuoteString(col.Comment))
 		}
+	}
+	if err := c.grantsDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
 	}
 	if rel["kind"] == "p" {
 		if err := c.partitionsDDL(ctx, &b, oid, 0); err != nil {
@@ -451,6 +460,15 @@ ORDER BY c.relname`, parent)
 		if err := c.rowSecurityDDL(ctx, b, r["oid"], ref); err != nil {
 			return err
 		}
+		if err := c.columnsDDL(ctx, b, r["oid"], ref); err != nil {
+			return err
+		}
+		if err := c.rulesDDL(ctx, b, r["oid"], ref); err != nil {
+			return err
+		}
+		if err := c.grantsDDL(ctx, b, r["oid"], ref); err != nil {
+			return err
+		}
 		if r["kind"] == "p" {
 			if err := c.partitionsDDL(ctx, b, r["oid"], depth+1); err != nil {
 				return err
@@ -546,7 +564,15 @@ WHERE i.indrelid = $1 ORDER BY ic.relname`, oid)
 		for _, ix := range idx {
 			b.WriteString("\n" + ix["def"] + ";\n")
 		}
-	} else if err := c.triggersDDL(ctx, &b, oid, ref); err != nil {
+	} else {
+		if err := c.triggersDDL(ctx, &b, oid, ref); err != nil {
+			return "", err
+		}
+		if err := c.rulesDDL(ctx, &b, oid, ref); err != nil {
+			return "", err
+		}
+	}
+	if err := c.columnsDDL(ctx, &b, oid, ref); err != nil {
 		return "", err
 	}
 	kw := map[bool]string{true: "MATERIALIZED VIEW", false: "VIEW"}[mat]
@@ -564,5 +590,108 @@ ORDER BY a.attnum`, oid)
 	for _, col := range cols {
 		fmt.Fprintf(&b, "COMMENT ON COLUMN %s.%s IS %s;\n", c.D.Qualified(ref), c.D.Quote(col["name"]), c.D.QuoteString(col["comment"]))
 	}
+	if err := c.grantsDDL(ctx, &b, oid, ref); err != nil {
+		return "", err
+	}
 	return b.String(), nil
+}
+
+// columnsDDL appends what CREATE TABLE doesn't say of the columns: storage,
+// compression, statistics targets and options, and the extended statistics.
+func (c *Catalog) columnsDDL(ctx context.Context, b *strings.Builder, oid string, ref db.ObjectRef) error {
+	// attcompression (14+) and stxstattarget (13+) are read through JSON to do
+	// without them on older servers
+	cols, err := sqlbase.Recs(ctx, c.DB, `
+SELECT a.attname AS name, CASE WHEN a.attstorage <> ty.typstorage THEN a.attstorage::text ELSE '' END AS storage,
+       COALESCE((SELECT to_jsonb(x)->>'attcompression' FROM pg_catalog.pg_attribute x WHERE x.attrelid = a.attrelid AND x.attnum = a.attnum), '') AS compression,
+       COALESCE(a.attstattarget, -1) AS target, COALESCE((SELECT string_agg(o, E'\x1f') FROM unnest(a.attoptions) o WHERE o LIKE 'n\_distinct%'), '') AS opts, c.relkind AS kind
+FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped AND c.relkind <> 'v' ORDER BY a.attnum`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	for _, r := range cols {
+		alter := func(what string) {
+			kw := "TABLE ONLY"
+			if r["kind"] == "m" {
+				kw = "MATERIALIZED VIEW"
+			}
+			fmt.Fprintf(b, "\nALTER %s %s ALTER COLUMN %s SET %s;\n", kw, c.D.Qualified(ref), c.D.Quote(r["name"]), what)
+		}
+		if s := map[string]string{"p": "PLAIN", "e": "EXTERNAL", "m": "MAIN", "x": "EXTENDED"}[r["storage"]]; s != "" {
+			alter("STORAGE " + s)
+		}
+		if s := map[string]string{"p": "pglz", "l": "lz4"}[r["compression"]]; s != "" {
+			alter("COMPRESSION " + s)
+		}
+		if r.Int("target") >= 0 {
+			alter("STATISTICS " + r["target"])
+		}
+		if o := strings.TrimPrefix(c.relOptions(r["opts"]), " WITH "); o != "" {
+			alter(o)
+		}
+	}
+	stats, err := sqlbase.Recs(ctx, c.DB, `
+SELECT pg_catalog.pg_get_statisticsobjdef(s.oid) AS def, n.nspname AS schema, s.stxname AS name, COALESCE(to_jsonb(s)->>'stxstattarget', '-1') AS target
+FROM pg_catalog.pg_statistic_ext s JOIN pg_catalog.pg_namespace n ON n.oid = s.stxnamespace WHERE s.stxrelid = $1 ORDER BY s.stxname`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	for _, r := range stats {
+		b.WriteString("\n" + r["def"] + ";\n")
+		if r.Int("target") >= 0 {
+			fmt.Fprintf(b, "ALTER STATISTICS %s SET STATISTICS %s;\n", c.D.Qualified(db.ObjectRef{Schema: r["schema"], Name: r["name"]}), r["target"])
+		}
+	}
+	return nil
+}
+
+// rulesDDL appends the rules of a table or view, but the one that makes it a
+// view, with their state.
+func (c *Catalog) rulesDDL(ctx context.Context, b *strings.Builder, oid string, ref db.ObjectRef) error {
+	recs, err := sqlbase.Recs(ctx, c.DB, `
+SELECT r.rulename AS name, pg_catalog.pg_get_ruledef(r.oid, true) AS def, r.ev_enabled AS enabled
+FROM pg_catalog.pg_rewrite r WHERE r.ev_class = $1 AND r.rulename <> '_RETURN' ORDER BY r.rulename`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	for _, r := range recs {
+		b.WriteString("\n" + strings.TrimRight(strings.TrimSpace(r["def"]), ";") + ";\n")
+		if st := map[string]string{"D": "DISABLE", "R": "ENABLE REPLICA", "A": "ENABLE ALWAYS"}[r["enabled"]]; st != "" {
+			fmt.Fprintf(b, "ALTER TABLE %s %s RULE %s;\n", c.D.Qualified(ref), st, c.D.Quote(r["name"]))
+		}
+	}
+	return nil
+}
+
+// grantsDDL appends the privileges given on a relation and its columns to
+// others than its owner.
+func (c *Catalog) grantsDDL(ctx context.Context, b *strings.Builder, oid string, ref db.ObjectRef) error {
+	recs, err := sqlbase.Recs(ctx, c.DB, `
+SELECT x.col, CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(r.rolname) END AS grantee, x.is_grantable AS opt,
+       string_agg(x.privilege_type || x.col, ', ' ORDER BY x.privilege_type) AS privs
+FROM (SELECT 0 AS n, '' AS col, a.grantee, a.is_grantable, a.privilege_type, c.relowner
+      FROM pg_catalog.pg_class c, LATERAL aclexplode(c.relacl) a WHERE c.oid = $1
+      UNION ALL
+      SELECT att.attnum, ' (' || quote_ident(att.attname) || ')', a.grantee, a.is_grantable, a.privilege_type, c.relowner
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_attribute att ON att.attrelid = c.oid AND NOT att.attisdropped, LATERAL aclexplode(att.attacl) a
+      WHERE c.oid = $1) x
+LEFT JOIN pg_catalog.pg_roles r ON r.oid = x.grantee
+WHERE x.grantee <> x.relowner AND (x.grantee = 0 OR r.oid IS NOT NULL)
+GROUP BY x.n, x.col, 2, x.is_grantable ORDER BY x.n, 2, x.is_grantable`, oid)
+	if err != nil {
+		return MapError(err)
+	}
+	kw := ""
+	if ref.Type == db.ObjSequence {
+		kw = "SEQUENCE "
+	}
+	for _, r := range recs {
+		opt := ""
+		if r.Bool("opt") {
+			opt = " WITH GRANT OPTION"
+		}
+		fmt.Fprintf(b, "\nGRANT %s ON %s%s TO %s%s;\n", r["privs"], kw, c.D.Qualified(ref), r["grantee"], opt)
+	}
+	return nil
 }

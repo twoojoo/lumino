@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
+	"github.com/twoojoo/lumino/internal/db/sqlx"
 )
 
 func TestSpecialTimes(t *testing.T) {
@@ -32,5 +33,17 @@ func TestSpecialTimes(t *testing.T) {
 		if got, ok := specialTime(c.s, c.k); got != c.want || ok != (c.want != "") {
 			t.Errorf("%s (%v) = %q %v, want %q", c.s, c.k, got, ok, c.want)
 		}
+	}
+}
+
+func TestSplitRule(t *testing.T) {
+	rule := "CREATE OR REPLACE RULE r AS ON UPDATE TO t DO ALSO (SELECT f(1); DELETE FROM u; )"
+	for s, want := range map[string]int{rule + "; SELECT 1": 2, "SELECT (1; SELECT 2": 2, "CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING; SELECT 1; SELECT 2": 3} {
+		if got := sqlx.Split(s, &LexOptions); len(got) != want {
+			t.Errorf("%s: %d statements %+v, want %d", s, len(got), got, want)
+		}
+	}
+	if got := sqlx.Split(rule+"; SELECT 1", &LexOptions); got[0].Text != rule {
+		t.Errorf("%q", got[0].Text)
 	}
 }

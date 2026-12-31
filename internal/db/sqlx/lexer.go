@@ -62,6 +62,9 @@ type Options struct {
 	// BlockStart reports whether a statement whose leading words are given
 	// (upper case) contains BEGIN … END bodies whose ";" don't terminate.
 	BlockStart func(words []string) bool
+	// ParenBody reports whether the ";" in the parentheses of a statement with
+	// these leading words separate its own commands (PostgreSQL rules).
+	ParenBody func(words []string) bool
 	// BatchBlocks: block statements run until the next GO / "/" line (SQL
 	// Server, Oracle) instead of being tracked by BEGIN/END depth.
 	BatchBlocks bool
