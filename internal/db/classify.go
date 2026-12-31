@@ -419,6 +419,14 @@ func classifyFirst(words []string, ws []cword, stmt string) StmtKind {
 				}
 			}
 		}
+		if len(words) > 1 && words[0] == "RESET" {
+			switch words[1] {
+			case "MASTER", "BINARY", "REPLICA", "SLAVE": // MySQL: binary logs, replication
+				return StmtDestructive
+			case "QUERY", "CLUSTER": // MariaDB's query cache, CockroachDB's cluster settings
+				return StmtWrite
+			}
+		}
 		if len(words) == 2 && words[0] == "RESET" && words[1] == "ALL" {
 			return StmtWrite // the read-only mode too
 		}

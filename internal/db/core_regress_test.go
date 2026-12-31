@@ -58,6 +58,21 @@ func TestClassifyLiftReadOnly(t *testing.T) {
 	}
 }
 
+// RESET of MySQL acts on the server; DISCARD ALL of PostgreSQL resets the
+// read-only mode.
+func TestClassifyServerReset(t *testing.T) {
+	for _, q := range []string{"RESET MASTER", "RESET BINARY LOGS AND GTIDS", "RESET REPLICA ALL", "RESET SLAVE"} {
+		if k := Classify(q, coreMy); k != StmtDestructive {
+			t.Errorf("%q: %v", q, k)
+		}
+	}
+	for q, o := range map[string]*sqlx.Options{"RESET QUERY CACHE": coreMy, "RESET CLUSTER SETTING x": corePg, "DISCARD ALL": corePg} {
+		if k := Classify(q, o); !k.Modifies() {
+			t.Errorf("%q: %v", q, k)
+		}
+	}
+}
+
 // The statements following a SHOW or EXPLAIN count too.
 func TestClassifyAfterReport(t *testing.T) {
 	for q, want := range map[string]StmtKind{
