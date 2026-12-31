@@ -100,8 +100,10 @@ func TestPostgresRegressValues(t *testing.T) {
 }
 
 // "Filter by this value" finds the row of a real, whose literal is no double.
-func TestPostgresRegressRealFilter(t *testing.T) {
-	conn, s := pgrOpen(t, "postgres", nil)
+func TestPostgresRegressRealFilter(t *testing.T) { realFilter(t, "postgres") }
+
+func realFilter(t *testing.T, target string) {
+	conn, s := pgrOpen(t, target, nil)
 	const sch = "pgh_real"
 	pgrSchema(t, s, sch)
 	pgrExec(t, s, "CREATE TABLE "+sch+".t (r real, d double precision)")
@@ -222,3 +224,51 @@ func TestPostgresRegressMoney(t *testing.T) {
 		t.Error("another amount was saved")
 	}
 }
+
+// infinity and dates before Christ can be typed.
+func TestPostgresRegressTypedTimes(t *testing.T) { typedTimes(t, "postgres") }
+
+func typedTimes(t *testing.T, target string) {
+	conn, s := pgrOpen(t, target, nil)
+	const sch = "pgh_times"
+	pgrSchema(t, s, sch)
+	pgrExec(t, s, "CREATE TABLE "+sch+".t (id int PRIMARY KEY, d date, ts timestamp, tz timestamptz)")
+	pgrExec(t, s, "INSERT INTO "+sch+".t VALUES (1)")
+	ref := db.ObjectRef{Schema: sch, Name: "t", Type: db.ObjTable}
+	texts := []string{"0044-03-15 BC"}
+	if target == "postgres" { // CockroachDB refuses the leap day and can't read infinity back
+		texts = append(texts, "0001-02-29 BC", "infinity", "-infinity")
+	}
+	for _, text := range texts {
+		var vals []db.ColValue
+		for _, c := range []struct {
+			name string
+			kind db.Kind
+		}{{"d", db.KindDate}, {"ts", db.KindTimestamp}, {"tz", db.KindTimestampTZ}} {
+			v, err := db.ParseTyped(conn.Language(), text, c.kind)
+			if err != nil {
+				t.Fatalf("%s: %v", text, err)
+			}
+			vals = append(vals, db.ColValue{Column: c.name, Kind: c.kind, Value: v})
+		}
+		ch := db.Change{Op: db.OpUpdate, Key: []db.ColValue{{Column: "id", Kind: db.KindInt, Value: int64(1)}}, Values: vals}
+		if _, err := db.Apply(context.Background(), s, conn, ref, []db.Change{ch}); err != nil {
+			t.Fatalf("%s: %v", text, err)
+		}
+		bound := pgrScalar(t, s, "SELECT d::text || ts::text || tz::text FROM "+sch+".t")
+		pgrExec(t, s, "UPDATE "+sch+".t SET d = NULL, ts = NULL, tz = NULL")
+		q, _ := db.BuildChange(db.DialectOf(conn), ref, ch, true)
+		pgrExec(t, s, q)
+		if got := pgrScalar(t, s, "SELECT d::text || ts::text || tz::text FROM "+sch+".t"); got != bound {
+			t.Errorf("%s: %s as reviewed, %s as run", text, got, bound)
+		}
+		cols, rows, err := dbtest.Query(context.Background(), s, "SELECT d, ts FROM "+sch+".t")
+		if err != nil || !strings.HasPrefix(db.FormatValue(rows[0][1], cols[1].Kind), strings.TrimSuffix(text, " BC")) || db.FormatValue(rows[0][0], cols[0].Kind) != text {
+			t.Errorf("%s read as %v (%v)", text, rows, err)
+		}
+	}
+}
+
+func TestCockroachRegressTypedTimes(t *testing.T) { typedTimes(t, "cockroach") }
+
+func TestCockroachRegressRealFilter(t *testing.T) { realFilter(t, "cockroach") }

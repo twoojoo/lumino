@@ -181,10 +181,31 @@ func ServerAssigned(c TableColumn) bool { return Computed(c) || c.AutoIncr }
 
 // EditValue converts a fetched value (of kind from) to the value an edit
 // writes in a column of kind to, as if its text had been typed there.
-func EditValue(v any, from, to Kind) (any, error) { return EditValueIn(v, from, to, time.UTC) }
+func EditValue(v any, from, to Kind) (any, error) { return editValue(v, from, to, ParseValue) }
 
-// EditValueIn is EditValue with the zone of ParseValueIn.
-func EditValueIn(v any, from, to Kind, loc *time.Location) (any, error) {
+// EditTyped is EditValue with the text read by ParseTyped.
+func EditTyped(l Language, v any, from, to Kind) (any, error) {
+	return editValue(v, from, to, func(s string, k Kind) (any, error) { return ParseTyped(l, s, k) })
+}
+
+// ParseTyped is ParseValue with what the dialect of l knows about times: the
+// zone they are shown in, the ones that are no days (infinity, zero dates).
+func ParseTyped(l Language, s string, k Kind) (any, error) {
+	if k == KindDate || k == KindTimestamp || k == KindTimestampTZ {
+		if d, ok := SQLDialect(l); ok {
+			if p, ok := d.(interface {
+				ParseSpecialTime(string, Kind) (string, bool)
+			}); ok {
+				if v, ok := p.ParseSpecialTime(strings.TrimSpace(s), k); ok {
+					return v, nil
+				}
+			}
+		}
+	}
+	return ParseValueIn(s, k, TypedZone(l))
+}
+
+func editValue(v any, from, to Kind, parse func(string, Kind) (any, error)) (any, error) {
 	switch v.(type) {
 	case nil:
 		return nil, nil
@@ -208,5 +229,5 @@ func EditValueIn(v any, from, to Kind, loc *time.Location) (any, error) {
 			}
 		}
 	}
-	return ParseValueIn(FormatValue(v, from), to, loc)
+	return parse(FormatValue(v, from), to)
 }

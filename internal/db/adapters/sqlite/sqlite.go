@@ -112,6 +112,7 @@ func TimeText(t time.Time, k db.Kind) string {
 	if k == db.KindDate && utc && t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && t.Nanosecond() == 0 {
 		return t.Format("2006-01-02")
 	}
+	t = db.MinuteOffset(t)
 	s := t.Format("2006-01-02 15:04:05")
 	if t.Nanosecond() != 0 {
 		s += strings.TrimRight(t.Format(".000000000"), "0")

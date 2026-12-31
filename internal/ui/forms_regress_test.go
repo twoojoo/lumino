@@ -411,3 +411,18 @@ func TestPickerEnterRightAfterTyping(t *testing.T) {
 		t.Fatalf("picked %q", val)
 	}
 }
+
+// The query of a pasted SQLite URL is kept: mode=ro opens the file read-only.
+func TestFormsRegressSQLiteURL(t *testing.T) {
+	secrets.UseMock()
+	a := &App{prefs: &prefs.Prefs{}, conns: map[string]*connState{}}
+	for _, u := range []string{"sqlite:///tmp/a.db?mode=ro", "file:/tmp/a.db?mode=ro"} {
+		d := newTestConnDialog(t, a, "postgres", "")
+		if err := d.fromURL(u); err != nil {
+			t.Fatal(err)
+		}
+		if d.info().ID != "sqlite" || d.file.Text() != "/tmp/a.db" || d.params.Text() != "mode=ro" {
+			t.Errorf("%s: %s, file %q, parameters %q", u, d.info().ID, d.file.Text(), d.params.Text())
+		}
+	}
+}

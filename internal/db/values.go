@@ -47,6 +47,15 @@ func FormatTime(t time.Time, k Kind) string {
 	return frac("2006-01-02 15:04:05")
 }
 
+// MinuteOffset gives t an offset of whole minutes, the same instant: the ones
+// of local mean time (old dates) have seconds, that SQL can't write.
+func MinuteOffset(t time.Time) time.Time {
+	if _, off := t.Zone(); off%60 != 0 {
+		return t.In(time.FixedZone("", off-off%60))
+	}
+	return t
+}
+
 // FormatFloat renders a float without exponent for usual magnitudes.
 func FormatFloat(f float64) string {
 	a := math.Abs(f)

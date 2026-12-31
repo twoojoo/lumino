@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/twoojoo/lumino/internal/db"
 )
@@ -78,11 +77,9 @@ func (t *TableTab) insertBlocked() string {
 
 var errNotLoaded = errors.New("load the value before editing it")
 
-func (t *TableTab) typedZone() *time.Location { return db.TypedZone(t.cs().language()) }
-
 // parse converts text typed in column c.
 func (t *TableTab) parse(s string, c int) (any, error) {
-	return db.ParseValueIn(s, t.column(c).Kind, t.typedZone())
+	return db.ParseTyped(t.cs().language(), s, t.column(c).Kind)
 }
 
 // setCell writes text in a cell (parsed for its column), or NULL.
@@ -217,7 +214,7 @@ func (t *TableTab) clipValue(x clipCell, c int) (v any, empty bool, err error) {
 	kind := t.column(c).Kind
 	switch {
 	case x.typed:
-		v, err = db.EditValueIn(x.value, x.kind, kind, t.typedZone())
+		v, err = db.EditTyped(t.cs().language(), x.value, x.kind, kind)
 		return v, false, err
 	case x.text == "" && kind != db.KindText:
 		return nil, true, nil
@@ -427,7 +424,7 @@ func (t *TableTab) duplicateRows(rows []int) {
 				if _, special := v.(db.Special); special || !set[i][c] {
 					continue
 				}
-				x, err := db.EditValueIn(v, cols[c].Kind, t.column(c).Kind, t.typedZone())
+				x, err := db.EditTyped(t.cs().language(), v, cols[c].Kind, t.column(c).Kind)
 				if s, ok := v.(string); ok && err != nil {
 					// the text the server gave for this column ("$12.34"): it reads it back
 					x, err = s, nil

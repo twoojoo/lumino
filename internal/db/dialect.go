@@ -76,6 +76,12 @@ type BaseDialect struct {
 	IdentBackslash bool
 	// QualifyCatalog includes the catalog in qualified names.
 	QualifyCatalog bool
+	// EqualExpr compares a column with a value (or its placeholder) where
+	// col = val doesn't find it; "" = it does.
+	EqualExpr func(col, val string, cv ColValue) string
+	// SpecialTime reads the dates typed in a column of kind k that are no
+	// days of the calendar for Go (infinity, zero dates).
+	SpecialTime func(s string, k Kind) (string, bool)
 	// ValueExpr wraps the placeholder or literal of an edited value of
 	// kind k (e.g. STRING_TO_VECTOR(?) for vectors); nil = unchanged.
 	ValueExpr func(k Kind, expr string) string
@@ -96,6 +102,22 @@ func (d *BaseDialect) SizeExpr(c TableColumn) string {
 		return ""
 	}
 	return d.Size(c)
+}
+
+// Equals is EqualExpr.
+func (d *BaseDialect) Equals(col, val string, cv ColValue) string {
+	if d.EqualExpr == nil {
+		return ""
+	}
+	return d.EqualExpr(col, val, cv)
+}
+
+// ParseSpecialTime is SpecialTime.
+func (d *BaseDialect) ParseSpecialTime(s string, k Kind) (string, bool) {
+	if d.SpecialTime == nil {
+		return "", false
+	}
+	return d.SpecialTime(s, k)
 }
 
 // WrapValue implements ValueWrapper.

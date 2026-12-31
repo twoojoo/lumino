@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/twoojoo/lumino/internal/db"
@@ -79,6 +80,10 @@ var lexOptions = sqlx.Options{
 // VECTOR value, per flavor (TiDB casts text implicitly).
 var vectorFromText = map[string]string{"mysql": "STRING_TO_VECTOR", "mariadb": "VEC_FromText"}
 
+// zeroDate matches '0000-00-00' and the dates without month or day; the
+// server refuses them unless sql_mode allows them.
+var zeroDate = regexp.MustCompile(`^\d{4}-(00-([0-2]\d|3[01])|(0\d|1[0-2])-00)( \d\d:\d\d(:\d\d(\.\d+)?)?)?$`)
+
 // NewDialect builds the MySQL dialect.
 func NewDialect(id string) *db.BaseDialect {
 	d := &db.BaseDialect{
@@ -92,6 +97,15 @@ func NewDialect(id string) *db.BaseDialect {
 			return expr
 		},
 	}
+	d.EqualExpr = func(col, val string, cv db.ColValue) string {
+		// a FLOAT is widened by comparisons (0.1 is 0.10000000149…) and shown
+		// with 6 digits: its text is what the value was read from
+		if t := strings.ToLower(cv.Type); cv.Kind != db.KindFloat || t != "" && !strings.HasPrefix(t, "float") {
+			return ""
+		}
+		return "CONCAT(" + col + ") + 0 = " + val
+	}
+	d.SpecialTime = func(s string, k db.Kind) (string, bool) { return s, zeroDate.MatchString(s) }
 	d.Size = func(c db.TableColumn) string {
 		t, _, _ := strings.Cut(strings.ToLower(c.Type), "(")
 		t, _, _ = strings.Cut(t, " ")

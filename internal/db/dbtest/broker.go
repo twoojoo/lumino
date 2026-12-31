@@ -316,6 +316,35 @@ func brokerStreams(t *testing.T, ctx context.Context, conn db.Conn, tg BrokerTar
 			t.Fatal(err)
 		}
 	})
+	// the new stream is already past the last message read: the first ones
+	// are read too, each once
+	t.Run("follow a stream created again", func(t *testing.T) {
+		fresh(t, "stream", "t-again", "--subjects 't.again.>'")
+		run(t, "pub t.again.a old --jetstream\npub t.again.a old --jetstream")
+		fctx, stop := context.WithCancel(ctx)
+		defer stop()
+		ready := make(chan struct{})
+		got := make(chan db.Message, 1000)
+		go func() {
+			_ = log.FollowLog(fctx, "", "t-again", func() { close(ready) }, func(m db.Message) { got <- m })
+		}()
+		<-ready
+		fresh(t, "stream", "t-again", "--subjects 't.again.>'")
+		for i := range 6 {
+			run(t, fmt.Sprintf("pub t.again.a %d --jetstream", i))
+		}
+		seen := map[string]int{}
+		for range 6 {
+			seen[str2(waitMsg(t, got).Payload)]++
+		}
+		if len(seen) != 6 {
+			t.Fatal(seen)
+		}
+		run(t, "pub t.again.a last --jetstream")
+		if m := waitMsg(t, got); str2(m.Payload) != "last" {
+			t.Fatalf("%+v", m)
+		}
+	})
 	t.Run("statements", func(t *testing.T) {
 		fresh(t, "stream", "t-st", "--subjects 't.st.>'")
 		pub, _ := db.As[db.MessagePublisher](conn)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -403,7 +404,29 @@ func (d *ConnDialog) fromURL(s string) error {
 		d.fillFrom(cfg)
 		return nil
 	}
-	u, err := dburl.Parse(strings.TrimSpace(s))
+	s = strings.TrimSpace(s)
+	if len(s) > 5 && strings.EqualFold(s[:5], "file:") {
+		// dburl guesses the database of a file, also PostgreSQL for a socket
+		f, err := url.Parse(s)
+		if err != nil {
+			return err
+		}
+		p := f.Path
+		if p == "" {
+			if p, err = url.PathUnescape(f.Opaque); err != nil {
+				return err
+			}
+		}
+		for i, dr := range d.drivers {
+			if slices.Contains(dr.Info().Schemes, "file") {
+				d.drv = i
+				d.file.SetText(p)
+				d.setParams(f.Query())
+				return nil
+			}
+		}
+	}
+	u, err := dburl.Parse(s)
 	if err != nil {
 		return err
 	}
@@ -434,6 +457,7 @@ func (d *ConnDialog) fromURL(s string) error {
 			p = u.Path
 		}
 		d.file.SetText(p)
+		d.setParams(u.Query())
 		return nil
 	}
 	d.host.SetText(u.Hostname())
@@ -454,15 +478,21 @@ func (d *ConnDialog) fromURL(s string) error {
 		}
 		q.Del("sslmode")
 	}
+	d.setParams(q)
+	return nil
+}
+
+// setParams writes the query of a pasted URL in the parameters.
+func (d *ConnDialog) setParams(q url.Values) {
 	var ps []string
 	for k := range q {
 		ps = append(ps, k+"="+q.Get(k))
 	}
 	if len(ps) > 0 {
+		sort.Strings(ps)
 		d.params.SetText(strings.Join(ps, "\n"))
 		d.advanced = true
 	}
-	return nil
 }
 
 // fillFrom sets the address, credentials, TLS and parameters fields from

@@ -425,7 +425,7 @@ func (d *ExportDialog) start() {
 	go func() {
 		created := false
 		var clip *capBuffer
-		err := func() error {
+		err := func() (err error) {
 			var f io.Writer
 			if toClip {
 				clip = &capBuffer{max: maxClipboardExport}
@@ -436,7 +436,11 @@ func (d *ExportDialog) start() {
 					return err
 				}
 				created = true
-				defer file.Close()
+				defer func() { // a full disk may tell only now
+					if e := file.Close(); err == nil {
+						err = e
+					}
+				}()
 				f = file
 			}
 			var dia db.Language

@@ -633,7 +633,9 @@ func (t *KeysTab) dropKeys(keys []string, what string, purge bool) {
 			a.post(func() {
 				if err != nil {
 					a.flash(fmt.Sprintf("%s failed after %d: %v", desc, n, err), true)
-					t.search(t.pattern.Text())
+					if a.connState(t.connID).status == stReady { // a scan would connect again
+						t.search(t.pattern.Text())
+					}
 					return
 				}
 				a.flash(fmt.Sprintf("%d key(s) deleted", n), false)

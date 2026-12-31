@@ -962,3 +962,23 @@ func TestUIRedisOpenKeyForgetsPrevious(t *testing.T) {
 		t.Error("the expiration can't be changed")
 	}
 }
+
+// TestUIRedisFailedDeletion: a deletion that fails because of a disconnection
+// must not connect again to list the keys.
+func TestUIRedisFailedDeletion(t *testing.T) {
+	h := newKeyHarness(t, "redis", "db8", nil)
+	a := h.a
+	kt := a.openKeys(h.id, h.schema, "gone:*")
+	h.waitFor("scan", func() bool { return !kt.scanning })
+	kt.deleteKeys([]string{"gone:1"}, "this key")
+	c := a.overlay.(*Confirm)
+	a.overlay = nil
+	a.connState(h.id).conn.Close() // disconnect closes it in background
+	a.disconnect(h.id)
+	c.onOK(nil)
+	h.waitFor("failure", func() bool { return strings.Contains(a.status, "failed") })
+	h.settle(300 * time.Millisecond)
+	if st := a.connState(h.id).status; st != stIdle {
+		t.Errorf("connected again (status %v)", st)
+	}
+}
