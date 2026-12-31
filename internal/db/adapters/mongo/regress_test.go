@@ -265,7 +265,7 @@ func TestTranslateSQLRegress(t *testing.T) {
 	for sql, want := range map[string]string{
 		"SELECT name AS n, age FROM t ORDER BY n":                                            `db.t.find({}, {n: "$name", age: 1, _id: 0}).sort({name: 1})`,
 		"SELECT COUNT(x) c, SUM(y) s FROM t":                                                 `db.t.aggregate([{$group: {_id: null, c: {$sum: {$cond: [{$gt: ["$x", null]}, 1, 0]}}, s: {$sum: "$y"}}}, {$project: {_id: 0, c: 1, s: 1}}])`,
-		"SELECT city AS c, COUNT(*) n FROM t GROUP BY city HAVING city <> 'x' ORDER BY city": `db.t.aggregate([{$group: {_id: "$city", n: {$sum: 1}}}, {$match: {_id: {$ne: "x"}}}, {$project: {_id: 0, c: "$_id", n: 1}}, {$sort: {c: 1}}])`,
+		"SELECT city AS c, COUNT(*) n FROM t GROUP BY city HAVING city <> 'x' ORDER BY city": `db.t.aggregate([{$group: {_id: "$city", n: {$sum: 1}}}, {$match: {_id: {$nin: ["x", null]}}}, {$project: {_id: 0, c: "$_id", n: 1}}, {$sort: {c: 1}}])`,
 		"SELECT a, b, COUNT(*) n FROM t GROUP BY a, b HAVING b = 1":                          `db.t.aggregate([{$group: {_id: {a: "$a", b: "$b"}, n: {$sum: 1}}}, {$match: {"_id.b": 1}}, {$project: {_id: 0, a: "$_id.a", b: "$_id.b", n: 1}}])`,
 		"SELECT DISTINCT s FROM t WHERE x = 1 ORDER BY s DESC LIMIT 3":                       `db.t.aggregate([{$match: {x: 1}}, {$group: {_id: "$s"}}, {$project: {_id: 0, s: "$_id"}}, {$sort: {s: -1}}, {$limit: NumberLong("3")}])`,
 		`SELECT * FROM t WHERE a LIKE '50\%_'`:                                               `db.t.find({a: RegExp("^50%.$", "s")})`,
@@ -408,6 +408,33 @@ func TestURLAuthSource(t *testing.T) {
 		cfg, _, err := Driver{}.ParseURL(url)
 		if err != nil || cfg.Param("authSource") != want {
 			t.Errorf("%s: authSource %q (%v), want %q", url, cfg.Param("authSource"), err, want)
+		}
+	}
+}
+
+// Negations don't select the documents where the field is null or missing:
+// in SQL the comparison is unknown there, negated or not.
+func TestTranslateSQLNegations(t *testing.T) {
+	for where, want := range map[string]string{
+		"a <> 1":                         `{a: {$nin: [1, null]}}`,
+		"NOT a <> 1":                     `{a: 1}`,
+		"NOT NOT a = 1":                  `{a: 1}`,
+		"NOT a < 5":                      `{a: {$gte: 5}}`,
+		"NOT a IN (1, 2)":                `{a: {$nin: [1, 2, null]}}`,
+		"NOT a NOT IN (1, 2)":            `{a: {$in: [1, 2]}}`,
+		"a NOT LIKE 'x%'":                `{a: {$not: RegExp("^x.*$", "s"), $ne: null}}`,
+		"a NOT BETWEEN 1 AND 5":          `{$or: [{a: {$lt: 1}}, {a: {$gt: 5}}]}`,
+		"NOT a NOT BETWEEN 1 AND 5":      `{a: {$gte: 1, $lte: 5}}`,
+		"NOT a IS NULL":                  `{a: {$ne: null}}`,
+		"NOT a IS NOT NULL":              `{a: null}`,
+		"NOT (a = 1 OR b = 2)":           `{a: {$nin: [1, null]}, b: {$nin: [2, null]}}`,
+		"NOT (a = 1 AND b = 2)":          `{$or: [{a: {$nin: [1, null]}}, {b: {$nin: [2, null]}}]}`,
+		"NOT (a = 1 AND NOT b = 2)":      `{$or: [{a: {$nin: [1, null]}}, {b: 2}]}`,
+		"c = 3 AND NOT (a = 1 OR b = 2)": `{c: 3, a: {$nin: [1, null]}, b: {$nin: [2, null]}}`,
+	} {
+		got, err := (&language{}).TranslateSQL("SELECT * FROM t WHERE " + where)
+		if want = "db.t.find(" + want + ")"; err != nil || got != want {
+			t.Errorf("%s\n got %s (%v)\nwant %s", where, got, err, want)
 		}
 	}
 }

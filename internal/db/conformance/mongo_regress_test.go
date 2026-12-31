@@ -363,4 +363,37 @@ func TestMongoRegress(t *testing.T) {
 		}
 	})
 
+	// translated conditions leave out null and missing fields as SQL does
+	t.Run("TranslatedNegations", func(t *testing.T) {
+		s := session(t)
+		run(t, s, `db.neg.insertMany([{_id: 1, a: 1}, {_id: 2, a: 7}, {_id: 3, a: null}, {_id: 4}, {_id: 5, a: "x1"}])`)
+		tr, ok := lang.(interface{ TranslateSQL(string) (string, error) })
+		if !ok {
+			t.Fatal("no SQL translation")
+		}
+		for where, want := range map[string]string{
+			"a <> 1":                   "[2 5]",
+			"NOT a = 1":                "[2 5]",
+			"a NOT IN (1, 7)":          "[5]",
+			"NOT a < 5":                "[2]",
+			"a NOT LIKE 'x%'":          "[1 2]",
+			"a NOT BETWEEN 2 AND 9":    "[1]",
+			"NOT a IS NULL":            "[1 2 5]",
+			"NOT (a = 1 OR a = 7)":     "[5]",
+			"NOT (a <> 1 AND a <> 7)":  "[1 2]",
+			"NOT (a = 1 AND _id <> 1)": "[1 2 5]",
+		} {
+			q, err := tr.TranslateSQL("SELECT _id FROM neg WHERE " + where + " ORDER BY _id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := []any{}
+			for _, r := range run(t, s, q) {
+				ids = append(ids, r[0])
+			}
+			if got := fmt.Sprint(ids); got != want {
+				t.Errorf("%s (%s): %s, want %s", where, q, got, want)
+			}
+		}
+	})
 }
