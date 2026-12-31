@@ -396,3 +396,18 @@ func TestFormsRegressSSHSecret(t *testing.T) {
 		t.Fatalf("cleared SSH password still stored: %q", s)
 	}
 }
+
+// Text typed and Enter can come in the same frame: the choice is among the
+// items that match the text, not the ones listed before.
+func TestPickerEnterRightAfterTyping(t *testing.T) {
+	p := newPicker(nil, "", []string{"Drop schema", "Export"}, false, nil)
+	p.refilter()
+	p.editor.SetText("exp")
+	if _, val, ok := p.resolve(); !ok || val != "Export" {
+		t.Fatalf("picked %q", val)
+	}
+	p.editor.SetText("nothing")
+	if _, val, ok := p.resolve(); ok {
+		t.Fatalf("picked %q", val)
+	}
+}
