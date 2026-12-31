@@ -4,6 +4,8 @@ package conformance
 
 import (
 	"context"
+	"net"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -136,5 +138,23 @@ func TestMySQLRegressGeometryKinds(t *testing.T) {
 	}
 	if n := db.FormatValue(mysqlScalar(t, s, "SELECT COUNT(*) FROM myh_geo.t x JOIN myh_geo.t y ON x.id = 1 AND y.id = 2 AND ST_AsText(x.d) = ST_AsText(y.d) AND ST_AsText(x.a) = ST_AsText(y.a)"), db.KindInt); n != "1" {
 		t.Error("the copy differs")
+	}
+}
+
+// MariaDB opened as "MySQL": its vectors were written with MySQL's function.
+func TestMariaDBRegressAsMySQL(t *testing.T) {
+	cfg := dbtest.Targets()["mariadb"].Config
+	needs(t, net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
+	cfg.Driver = "mysql"
+	conn := ping(t, cfg, db.OpenOptions{})
+	s := mysqlSession(t, conn)
+	mysqlHuntSchema(t, s, "myh_vec")
+	mysqlExec(t, s, "CREATE TABLE myh_vec.t (id INT PRIMARY KEY, v VECTOR(2))")
+	if _, err := db.Apply(context.Background(), s, conn, db.ObjectRef{Schema: "myh_vec", Name: "t", Type: db.ObjTable}, []db.Change{{Op: db.OpInsert,
+		Values: []db.ColValue{{Column: "id", Kind: db.KindInt, Value: int64(1)}, {Column: "v", Kind: db.KindVector, Value: "[1,2.5]"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := db.FormatValue(mysqlScalar(t, s, "SELECT VEC_ToText(v) FROM myh_vec.t"), db.KindText); got != "[1,2.5]" {
+		t.Errorf("saved %s", got)
 	}
 }
