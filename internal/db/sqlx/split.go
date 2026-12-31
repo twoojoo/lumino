@@ -139,6 +139,7 @@ func (sp *splitter) run() []Statement {
 	depth := 0     // BEGIN/CASE nesting in depth mode
 	body := false  // a BEGIN body was opened
 	skipCase := false
+	parens := 0 // open in the statement
 	lineStart := true
 	for i := 0; i < len(toks); {
 		t := toks[i]
@@ -169,9 +170,12 @@ func (sp *splitter) run() []Statement {
 			}
 		}
 		if start < 0 {
-			start = t.Start
+			start, parens = t.Start, 0
 		}
 		text := sp.s[t.Start:t.End]
+		if t.Kind == TPunct {
+			parens = max(0, parens+strings.Count(text, "(")-strings.Count(text, ")"))
+		}
 		if t.Kind == TWord {
 			up := strings.ToUpper(text)
 			known := true
@@ -232,6 +236,7 @@ func (sp *splitter) run() []Statement {
 		}
 		if at := sp.termAt(i); at >= 0 {
 			inBody := block && (sp.o.BatchBlocks || depth > 0 || sp.o.BodyRequired && !body)
+			inBody = inBody || parens > 0 && sp.o.ParenBody != nil && sp.o.ParenBody(words)
 			if !inBody || sp.term != ";" {
 				end := at
 				if block && sp.o.BlockSemicolon && sp.term == ";" {

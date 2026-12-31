@@ -355,6 +355,26 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 		}
 		return strings.Join(out, ", ")
 	}
+	temporal, err := c.temporal(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	// options of the indexes made by constraints, and the disabled ones
+	ixOpts := map[string]string{}
+	var disabled []string
+	ixs, err := sqlbase.Recs(ctx, c.db, `SELECT name, ignore_dup_key AS ign, is_disabled AS dis FROM sys.indexes
+WHERE object_id = @p1 AND type > 0 AND is_hypothetical = 0 ORDER BY index_id DESC`, id)
+	if err != nil {
+		return "", mapError(err)
+	}
+	for _, r := range ixs {
+		if r.Bool("ign") {
+			ixOpts[r["name"]] = " WITH (IGNORE_DUP_KEY = ON)"
+		}
+		if r.Bool("dis") {
+			disabled = append(disabled, r["name"])
+		}
+	}
 	var defs []string
 	for _, col := range t.Columns {
 		if col.Generated != "" {
@@ -368,7 +388,7 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 			defs = append(defs, s)
 			continue
 		}
-		s := "    " + q(col.Name) + " " + col.Type + colExtra[col.Name]
+		s := "    " + q(col.Name) + " " + col.Type + colExtra[col.Name] + temporal.columns[col.Name]
 		if !col.Nullable {
 			s += " NOT NULL"
 		} else {
@@ -392,12 +412,12 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 	for _, ix := range t.Indexes {
 		switch {
 		case ix.Primary:
-			defs = append(defs, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY %s (%s)", q(ix.Name), strings.ToUpper(ix.Method), keys(ix)))
+			defs = append(defs, fmt.Sprintf("    CONSTRAINT %s PRIMARY KEY %s (%s)%s", q(ix.Name), strings.ToUpper(ix.Method), keys(ix), ixOpts[ix.Name]))
 		case isConstraint(t, ix.Name):
-			defs = append(defs, fmt.Sprintf("    CONSTRAINT %s UNIQUE %s (%s)", q(ix.Name), strings.ToUpper(ix.Method), keys(ix)))
+			defs = append(defs, fmt.Sprintf("    CONSTRAINT %s UNIQUE %s (%s)%s", q(ix.Name), strings.ToUpper(ix.Method), keys(ix), ixOpts[ix.Name]))
 		}
 	}
-	after, err := c.indexDDL(ctx, id, ref, ixKeys, ixIncl)
+	after, err := c.indexDDL(ctx, id, ref, ixKeys, ixIncl, ixOpts)
 	if err != nil {
 		return "", err
 	}
@@ -416,8 +436,11 @@ WHERE dc.parent_object_id = @p1 AND dc.is_system_named = 0`, id)
 		}
 		defs = append(defs, s)
 	}
+	if temporal.period != "" {
+		defs = append(defs, "    "+temporal.period)
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "CREATE TABLE %s (\n%s\n);\n", c.d.Qualified(ref), strings.Join(defs, ",\n"))
+	fmt.Fprintf(&b, "CREATE TABLE %s (\n%s\n)%s;\n", c.d.Qualified(ref), strings.Join(defs, ",\n"), temporal.with)
 	for _, s := range after {
 		b.WriteString("\n" + s + "\n")
 	}
@@ -430,10 +453,63 @@ UNION ALL SELECT name FROM sys.check_constraints WHERE parent_object_id = @p1 AN
 	for _, n := range off {
 		fmt.Fprintf(&b, "\nALTER TABLE %s NOCHECK CONSTRAINT %s;\n", c.d.Qualified(ref), q(n))
 	}
+	for _, n := range disabled {
+		fmt.Fprintf(&b, "\nALTER INDEX %s ON %s DISABLE;\n", q(n), c.d.Qualified(ref))
+	}
 	if err := c.triggersDDL(ctx, &b, id, ref); err != nil {
 		return "", err
 	}
 	return b.String(), nil
+}
+
+// temporalDDL is what makes a table temporal.
+type temporalDDL struct {
+	columns map[string]string // GENERATED ALWAYS AS ROW START…
+	period  string
+	with    string // system versioning, with its history table
+}
+
+func (c *catalog) temporal(ctx context.Context, id string) (t temporalDDL, err error) {
+	// the columns of the catalog came with SQL Server 2016, retention with 2017
+	if v, err := sqlbase.One(ctx, c.db, "SELECT COALESCE(COL_LENGTH('sys.tables', 'temporal_type'), 0)"); err != nil || v == "0" {
+		return t, mapError(err)
+	}
+	cols, err := sqlbase.Recs(ctx, c.db, `
+SELECT c.name, c.generated_always_type AS gen, c.is_hidden AS hidden FROM sys.periods p
+JOIN sys.columns c ON c.object_id = p.object_id AND c.column_id IN (p.start_column_id, p.end_column_id)
+WHERE p.object_id = @p1 ORDER BY c.generated_always_type`, id)
+	if err != nil || len(cols) != 2 {
+		return t, mapError(err)
+	}
+	t.columns = map[string]string{}
+	for i, r := range cols {
+		s := " GENERATED ALWAYS AS ROW " + []string{"START", "END"}[i]
+		if r.Bool("hidden") {
+			s += " HIDDEN"
+		}
+		t.columns[r["name"]] = s
+	}
+	t.period = fmt.Sprintf("PERIOD FOR SYSTEM_TIME (%s, %s)", c.d.Quote(cols[0]["name"]), c.d.Quote(cols[1]["name"]))
+	retention := "'' AS n, '' AS unit"
+	if v, err := sqlbase.One(ctx, c.db, "SELECT COALESCE(COL_LENGTH('sys.tables', 'history_retention_period'), 0)"); err != nil {
+		return t, mapError(err)
+	} else if v != "0" {
+		retention = "COALESCE(CAST(t.history_retention_period AS varchar(20)), '') AS n, COALESCE(t.history_retention_period_unit_desc, '') AS unit"
+	}
+	hist, err := sqlbase.Recs(ctx, c.db, `
+SELECT SCHEMA_NAME(h.schema_id) AS hschema, h.name AS hname, `+retention+`
+FROM sys.tables t JOIN sys.tables h ON h.object_id = t.history_table_id WHERE t.object_id = @p1 AND t.temporal_type = 2`, id)
+	if err != nil {
+		return t, mapError(err)
+	}
+	for _, r := range hist {
+		t.with = "\nWITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = " + c.d.Qualified(db.ObjectRef{Schema: r["hschema"], Name: r["hname"]})
+		if r["n"] != "" && r["n"] != "-1" && r["unit"] != "" {
+			t.with += ", HISTORY_RETENTION_PERIOD = " + r["n"] + " " + r["unit"]
+		}
+		t.with += "))"
+	}
+	return t, nil
 }
 
 // triggersDDL appends the triggers of a table or view, each in its batch.
@@ -458,7 +534,7 @@ SELECT name, OBJECT_DEFINITION(object_id) AS def, is_disabled FROM sys.triggers 
 
 // indexDDL scripts the indexes that are not PRIMARY KEY / UNIQUE constraints,
 // by kind: rowstore, columnstore, XML (primary before secondary) and spatial.
-func (c *catalog) indexDDL(ctx context.Context, id string, ref db.ObjectRef, ixKeys, ixIncl map[string][]string) ([]string, error) {
+func (c *catalog) indexDDL(ctx context.Context, id string, ref db.ObjectRef, ixKeys, ixIncl map[string][]string, ixOpts map[string]string) ([]string, error) {
 	q := c.d.Quote
 	recs, err := sqlbase.Recs(ctx, c.db, `
 SELECT i.name, i.type, i.type_desc, i.is_unique, COALESCE(i.filter_definition, '') AS filter,
@@ -506,6 +582,7 @@ ORDER BY CASE WHEN xi.using_xml_index_id IS NOT NULL THEN 1 ELSE 0 END, i.name`,
 			if r["filter"] != "" {
 				s += " WHERE " + r["filter"]
 			}
+			s += ixOpts[name]
 		case "5": // clustered columnstore: no column list
 			s = fmt.Sprintf("CREATE CLUSTERED COLUMNSTORE INDEX %s ON %s", q(name), tbl)
 		case "6":

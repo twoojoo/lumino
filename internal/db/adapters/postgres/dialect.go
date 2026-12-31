@@ -67,6 +67,9 @@ var LexOptions = sqlx.Options{
 		}
 		return false
 	},
+	ParenBody: func(w []string) bool { // CREATE [OR REPLACE] RULE … DO ALSO (…; …)
+		return len(w) > 3 && w[0] == "CREATE" && (w[1] == "RULE" || w[1] == "OR" && w[2] == "REPLACE" && w[3] == "RULE")
+	},
 }
 
 // Dialect is the PostgreSQL dialect.

@@ -272,3 +272,47 @@ func typedTimes(t *testing.T, target string) {
 func TestCockroachRegressTypedTimes(t *testing.T) { typedTimes(t, "cockroach") }
 
 func TestCockroachRegressRealFilter(t *testing.T) { realFilter(t, "cockroach") }
+
+// Rules, storage, statistics and grants.
+func TestPgCatalogRegressTableExtras(t *testing.T) {
+	conn, s := pgrOpen(t, "postgres", nil)
+	const sch = "pgh_extras"
+	pgrSchema(t, s, sch)
+	for _, q := range []string{
+		`CREATE TABLE ` + sch + `.x (id serial PRIMARY KEY, "Doc" text, b bytea, a int, c int)`,
+		`ALTER TABLE ` + sch + `.x ALTER "Doc" SET STORAGE EXTERNAL, ALTER b SET COMPRESSION pglz, ALTER a SET STATISTICS 500, ALTER c SET (n_distinct = -0.5)`,
+		`CREATE STATISTICS ` + sch + `.st (dependencies, ndistinct) ON a, c FROM ` + sch + `.x`,
+		`ALTER STATISTICS ` + sch + `.st SET STATISTICS 200`,
+		`CREATE RULE keep AS ON DELETE TO ` + sch + `.x WHERE old.a > 5 DO INSTEAD NOTHING`,
+		`CREATE RULE "Off" AS ON UPDATE TO ` + sch + `.x DO ALSO (SELECT 1; SELECT 2)`,
+		`ALTER TABLE ` + sch + `.x DISABLE RULE "Off"`,
+		`GRANT SELECT, INSERT ON ` + sch + `.x TO pg_monitor`,
+		`GRANT UPDATE ON ` + sch + `.x TO pg_monitor WITH GRANT OPTION`,
+		`GRANT SELECT ("Doc", a) ON ` + sch + `.x TO PUBLIC`,
+		`GRANT USAGE ON SEQUENCE ` + sch + `.x_id_seq TO pg_monitor`,
+		`CREATE VIEW ` + sch + `.v AS SELECT id, a FROM ` + sch + `.x`,
+		`CREATE RULE ins AS ON INSERT TO ` + sch + `.v DO INSTEAD INSERT INTO ` + sch + `.x (a) VALUES (new.a)`,
+		`GRANT SELECT ON ` + sch + `.v TO PUBLIC`,
+		`CREATE MATERIALIZED VIEW ` + sch + `.m AS SELECT "Doc" FROM ` + sch + `.x`,
+		`ALTER MATERIALIZED VIEW ` + sch + `.m ALTER "Doc" SET STATISTICS 50`,
+		`CREATE TABLE ` + sch + `.p (id int, t text) PARTITION BY RANGE (id)`,
+		`CREATE TABLE ` + sch + `.p1 PARTITION OF ` + sch + `.p FOR VALUES FROM (0) TO (10)`,
+		`ALTER TABLE ONLY ` + sch + `.p1 ALTER t SET STORAGE MAIN`,
+		`GRANT SELECT ON ` + sch + `.p1 TO pg_monitor`,
+	} {
+		pgrExec(t, s, q)
+	}
+	pgcContains(t, pgcDDL(t, conn, sch, "v", db.ObjView), "CREATE RULE ins AS", "GRANT SELECT ON "+sch+".v TO PUBLIC;")
+	pgcRoundTrip(t, conn, s, sch, "v", db.ObjView, "DROP VIEW "+sch+".v")
+	pgcContains(t, pgcDDL(t, conn, sch, "m", db.ObjMatView), `ALTER MATERIALIZED VIEW `+sch+`.m ALTER COLUMN "Doc" SET STATISTICS 50;`)
+	pgcRoundTrip(t, conn, s, sch, "m", db.ObjMatView, "DROP MATERIALIZED VIEW "+sch+".m")
+	pgcContains(t, pgcDDL(t, conn, sch, "p", db.ObjTable), "ALTER TABLE ONLY "+sch+".p1 ALTER COLUMN t SET STORAGE MAIN;", "GRANT SELECT ON "+sch+".p1 TO pg_monitor;")
+	pgcRoundTrip(t, conn, s, sch, "p", db.ObjTable, "DROP TABLE "+sch+".p")
+	pgrExec(t, s, "DROP VIEW "+sch+".v")
+	pgrExec(t, s, "DROP MATERIALIZED VIEW "+sch+".m")
+	pgcContains(t, pgcDDL(t, conn, sch, "x", db.ObjTable), `ALTER COLUMN "Doc" SET STORAGE EXTERNAL;`, "ALTER COLUMN b SET COMPRESSION pglz;",
+		"ALTER COLUMN a SET STATISTICS 500;", "ALTER COLUMN c SET (n_distinct=-0.5);", "CREATE STATISTICS "+sch+".st (ndistinct, dependencies) ON a, c FROM "+sch+".x;",
+		"ALTER STATISTICS "+sch+".st SET STATISTICS 200;", "CREATE RULE keep AS", `DISABLE RULE "Off";`, "GRANT INSERT, SELECT ON "+sch+".x TO pg_monitor;",
+		"GRANT UPDATE ON "+sch+".x TO pg_monitor WITH GRANT OPTION;", `GRANT SELECT ("Doc") ON `+sch+".x TO PUBLIC;", "GRANT USAGE ON SEQUENCE "+sch+".x_id_seq TO pg_monitor;")
+	pgcRoundTrip(t, conn, s, sch, "x", db.ObjTable, "DROP TABLE "+sch+".x")
+}
