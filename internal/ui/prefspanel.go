@@ -2,10 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"image"
+	"slices"
 	"strconv"
 	"strings"
 
 	"gioui.org/layout"
+	"gioui.org/unit"
 	"gioui.org/widget"
 
 	"github.com/twoojoo/lumino/internal/prefs"
@@ -19,12 +22,13 @@ type PrefsPanel struct {
 	d    dialog
 
 	themeBtns             []widget.Clickable
-	fontBtns              [5]widget.Clickable
-	scaleBtns             [8]widget.Clickable
+	fontLess, fontMore    widget.Clickable
+	scaleLess, scaleMore  widget.Clickable
+	railBtns              [4]widget.Clickable
+	section               int
 	fetch, maxRows, notif widget.Editor
 	updAutoBtn, updNowBtn widget.Clickable
 	orderPKBtn, warnBtn   widget.Clickable
-	saveBtn, closeBtn     widget.Clickable
 	err                   string
 }
 
@@ -43,17 +47,22 @@ func newPrefsPanel(a *App) *PrefsPanel {
 
 func (p *PrefsPanel) Done() bool { return p.done }
 
-func (p *PrefsPanel) apply() {
+// cancelled keeps the numbers typed before Escape, when they are valid.
+func (p *PrefsPanel) cancelled() { p.apply() }
+
+// apply saves the numbers; false when one isn't valid.
+func (p *PrefsPanel) apply() bool {
 	a := p.app
 	f, m, n, err := parsePrefNumbers(p.fetch.Text(), p.maxRows.Text(), p.notif.Text())
+	p.err = err
 	if err != "" {
-		p.err = err
-		return
+		return false
 	}
-	p.err = ""
-	a.prefs.FetchSize, a.prefs.MaxRows, a.prefs.NotifyAfter = f, m, n
-	a.savePrefs()
-	p.done = true
+	if f != a.prefs.Fetch() || m != a.prefs.RowLimit() || n != a.prefs.NotifySeconds() {
+		a.prefs.FetchSize, a.prefs.MaxRows, a.prefs.NotifyAfter = f, m, n
+		a.savePrefs()
+	}
+	return true
 }
 
 // parsePrefNumbers validates the numeric preferences (surrounding spaces
@@ -90,16 +99,22 @@ func (p *PrefsPanel) Layout(gtx C) D {
 			a.setThemeName(Themes[i].ID)
 		}
 	}
-	for i := range p.fontBtns {
-		if p.fontBtns[i].Clicked(gtx) {
-			a.prefs.FontSize = fontSizes[i]
-			a.savePrefs()
-		}
+	font := p.fontIndex()
+	if p.fontLess.Clicked(gtx) {
+		font--
 	}
-	for i := range uiScales {
-		if p.scaleBtns[i].Clicked(gtx) {
-			a.setUIScale(uiScales[i])
-		}
+	if p.fontMore.Clicked(gtx) {
+		font++
+	}
+	if font = max(0, min(font, len(fontSizes)-1)); font != p.fontIndex() {
+		a.prefs.FontSize = fontSizes[font]
+		a.savePrefs()
+	}
+	if p.scaleLess.Clicked(gtx) {
+		a.zoom(-1)
+	}
+	if p.scaleMore.Clicked(gtx) {
+		a.zoom(1)
 	}
 	if p.updAutoBtn.Clicked(gtx) {
 		a.prefs.SetUpdates(!a.prefs.UpdatesEnabled())
@@ -120,103 +135,142 @@ func (p *PrefsPanel) Layout(gtx C) D {
 		p.done = true
 		a.checkUpdates(true)
 	}
-	if p.saveBtn.Clicked(gtx) {
+	// numbers are saved when their field is left
+	if !gtx.Focused(&p.fetch) && !gtx.Focused(&p.maxRows) && !gtx.Focused(&p.notif) {
 		p.apply()
 	}
-	if p.closeBtn.Clicked(gtx) || p.d.close.Clicked(gtx) {
-		p.done = true
+	if p.d.close.Clicked(gtx) {
+		p.done = p.apply()
 	}
-	themeSel, names := 0, make([]string, len(Themes))
-	for i, t := range Themes {
-		names[i] = t.Name
-		if t.ID == a.prefs.Theme {
-			themeSel = i
+	p.d.err = p.err
+	titles := [...]string{"Appearance", "Results", "Security", "Updates"}
+	icons := [...]*widget.Icon{icSun, icTable, icSecurity, icDownload}
+	items := make([]railItem, len(titles))
+	for i, t := range titles {
+		items[i] = railItem{ic: icons[i], label: t}
+		if p.railBtns[i].Clicked(gtx) {
+			p.section = i
+			p.d.list.Position = layout.Position{}
 		}
 	}
-	fontSel, fontNames := 1, make([]string, len(fontSizes))
-	for i, s := range fontSizes {
-		fontNames[i] = strconv.Itoa(s)
-		if s == a.prefs.FontSize {
-			fontSel = i
+	return p.d.layoutRail(gtx, th, [2]unit.Dp{720, 440}, "Preferences", items, p.railBtns[:], p.section, titles[p.section], func(gtx C) D {
+		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, p.rows(p.section)...)
+	}, nil)
+}
+
+// rows are the settings of a section.
+func (p *PrefsPanel) rows(section int) []layout.FlexChild {
+	a, th := p.app, p.app.th
+	row := func(title, desc string, control layout.Widget) layout.FlexChild {
+		return layout.Rigid(func(gtx C) D { return settingRow(gtx, th, title, desc, control) })
+	}
+	number := func(ed *widget.Editor) layout.Widget {
+		return func(gtx C) D {
+			gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(104), gtx.Dp(104)
+			return textField(gtx, th, ed, "", false)
 		}
 	}
-	scaleSel, scaleNames := 0, make([]string, len(uiScales))
-	for i, s := range uiScales {
-		scaleNames[i] = fmt.Sprintf("%d%%", int(s*100+0.5))
-		if s == a.uiScale() {
-			scaleSel = i
-		}
-	}
-	lw := unitDp(150)
-	keyring := "System keyring available: saved passwords persist securely."
-	if !secrets.Available() {
-		keyring = "No system keyring: passwords are kept for the session only."
-	}
-	return p.d.layout(gtx, th, 640, icSettings, "Preferences", func(gtx C) D {
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Appearance") }),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Theme", lw, func(gtx C) D { return segmented(gtx, th, p.themeBtns, names, themeSel) })
+	switch section {
+	case 0:
+		return []layout.FlexChild{
+			layout.Rigid(p.layoutThemes),
+			row("Editor font size", "Text of the editors and the data grid.", func(gtx C) D {
+				return stepper(gtx, th, &p.fontLess, &p.fontMore, strconv.Itoa(fontSizes[p.fontIndex()]))
 			}),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Editor font size", lw, func(gtx C) D { return segmented(gtx, th, p.fontBtns[:], fontNames, fontSel) })
+			row("Interface size", "Also with "+shortcutLabel("+")+", "+shortcutLabel("−")+" and "+shortcutLabel("0")+".", func(gtx C) D {
+				return stepper(gtx, th, &p.scaleLess, &p.scaleMore, fmt.Sprintf("%d%%", int(a.uiScale()*100+0.5)))
 			}),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Interface size", lw, func(gtx C) D {
-					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-						layout.Rigid(func(gtx C) D { return segmented(gtx, th, p.scaleBtns[:], scaleNames, scaleSel) }),
+		}
+	case 1:
+		return []layout.FlexChild{
+			row("Rows per page", "Fetched at a time while scrolling.", number(&p.fetch)),
+			row("Rows kept in memory", "Limit of each result.", number(&p.maxRows)),
+			row("Notify after", "Seconds a query must take to send a notification.", number(&p.notif)),
+			row("Sort tables by primary key", "Unless a column is sorted.", func(gtx C) D { return switchButton(gtx, &p.orderPKBtn, a.prefs.OrderByPrimaryKey()) }),
+		}
+	case 2:
+		where, c := "System keyring", pal.Ok
+		desc := "Kept by the system, never in the settings file."
+		if !secrets.Available() {
+			where, c, desc = "This session only", pal.Warn, "No system keyring was found."
+		}
+		return []layout.FlexChild{
+			row("Confirm UPDATE and DELETE without WHERE", "Protected connections always ask.", func(gtx C) D { return switchButton(gtx, &p.warnBtn, a.prefs.WarnUnfiltered()) }),
+			row("Saved passwords", desc, func(gtx C) D { return lbl(gtx, th, fontSans, 12.5, c, where) }),
+		}
+	default:
+		return []layout.FlexChild{
+			row("Check for updates", "Once a day, on GitHub. Updates are verified before installing.", func(gtx C) D { return switchButton(gtx, &p.updAutoBtn, a.prefs.UpdatesEnabled()) }),
+			row(AppName+" "+Version, "Settings in "+shortPath(prefs.Dir()), func(gtx C) D {
+				return pillButton(gtx, th, &p.updNowBtn, nil, "Check now", pal.Text, pal.Hover)
+			}),
+		}
+	}
+}
+
+func (p *PrefsPanel) fontIndex() int {
+	if i := slices.Index(fontSizes, p.app.prefs.FontSize); i >= 0 {
+		return i
+	}
+	return 1 // 13, the default
+}
+
+// layoutThemes shows the themes as small windows in their colors.
+func (p *PrefsPanel) layoutThemes(gtx C) D {
+	a, th := p.app, p.app.th
+	return layout.Inset{Top: 4, Bottom: 10}.Layout(gtx, func(gtx C) D {
+		var ch []layout.FlexChild
+		for i, t := range Themes {
+			if i > 0 {
+				ch = append(ch, layout.Rigid(layout.Spacer{Width: 12}.Layout))
+			}
+			sel := t.ID == a.prefs.Theme || a.prefs.Theme == "" && i == 0
+			ch = append(ch, layout.Flexed(1, func(gtx C) D {
+				return p.themeBtns[i].Layout(gtx, func(gtx C) D {
+					b, c := pal.Border, pal.TextDim
+					if p.themeBtns[i].Hovered() {
+						b, c = pal.TextDim, pal.Text
+					}
+					if sel {
+						b, c = pal.Accent, pal.TextBright
+					}
+					q := themePalette(t.ID)
+					return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D {
-							return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
-								return lbl(gtx, th, fontSans, 11, pal.TextDim, "Also with "+shortcutLabel("+")+", "+shortcutLabel("−")+" and "+shortcutLabel("0"))
+							return rborder(gtx, b, q.Bg, 8, func(gtx C) D {
+								w, h := gtx.Constraints.Max.X, gtx.Dp(78)
+								px := func(v int) int { return gtx.Dp(unit.Dp(v)) }
+								fillRect(gtx, q.Panel, image.Rect(px(1), px(8), w/4, h-px(8)))
+								bar := func(x, y, n int, c colorNRGBA) { fillRRect(gtx, c, image.Rect(x, px(y), x+px(n), px(y+4)), px(2)) }
+								for k, n := range []int{18, 24, 14} {
+									bar(px(8), 18+k*12, n, q.TextDim)
+								}
+								x := w/4 + px(12)
+								bar(x, 18, 26, q.Keyword)
+								bar(x+px(31), 18, 34, q.Text)
+								bar(x, 30, 18, q.Keyword)
+								bar(x+px(23), 30, 44, q.String)
+								bar(x, 42, 30, q.Func)
+								bar(x, 54, 52, q.Accent)
+								return D{Size: image.Pt(w, h)}
 							})
 						}),
+						layout.Rigid(layout.Spacer{Height: 7}.Layout),
+						layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 12.5, c, t.Name) }),
 					)
 				})
-			}),
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Results") }),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Rows per page", lw, func(gtx C) D { return textField(gtx, th, &p.fetch, "500", true) })
-			}),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Rows kept in memory", lw, func(gtx C) D { return textField(gtx, th, &p.maxRows, "1000000", true) })
-			}),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Notify after (s)", lw, func(gtx C) D { return textField(gtx, th, &p.notif, "10", true) })
-			}),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
-					return toggle(gtx, th, &p.orderPKBtn, "Sort table data by primary key unless a column is sorted", a.prefs.OrderByPrimaryKey())
-				})
-			}),
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Security") }),
-			layout.Rigid(func(gtx C) D {
-				return toggle(gtx, th, &p.warnBtn, "Confirm UPDATE and DELETE without WHERE (always on for protected connections)", a.prefs.WarnUnfiltered())
-			}),
-			layout.Rigid(layout.Spacer{Height: 6}.Layout),
-			layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 12, pal.Text, keyring) }),
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Updates") }),
-			layout.Rigid(func(gtx C) D {
-				return toggle(gtx, th, &p.updAutoBtn, "Check for new releases (daily, GitHub); updates are verified before installing", a.prefs.UpdatesEnabled())
-			}),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
-					return pillButton(gtx, th, &p.updNowBtn, icDownload, "Check now", pal.Text, pal.Hover)
-				})
-			}),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Top: 14}.Layout(gtx, func(gtx C) D {
-					return lbl(gtx, th, fontSans, 11, pal.TextDim, AppName+" "+Version+" · settings in "+shortPath(prefs.Dir()))
-				})
-			}),
-			layout.Rigid(func(gtx C) D {
-				if p.err == "" {
-					return D{}
-				}
-				return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D { return lbl(gtx, th, fontSans, 12, pal.Err, p.err) })
-			}),
-		)
-	}, footerButtons(nil,
-		func(gtx C) D { return pillButton(gtx, th, &p.closeBtn, nil, "Close", pal.Text, pal.Hover) },
-		func(gtx C) D { return button(gtx, th, &p.saveBtn, "Save", pal.Accent) },
-	))
+			}))
+		}
+		return layout.Flex{}.Layout(gtx, ch...)
+	})
+}
+
+func themePalette(id string) Palette {
+	switch id {
+	case "ayu-mirage":
+		return ayuMirage
+	case "ayu-light":
+		return ayuLight
+	}
+	return ayuDark
 }

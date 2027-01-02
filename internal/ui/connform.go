@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"gioui.org/layout"
-	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/widget/material"
 	"github.com/xo/dburl"
@@ -48,17 +47,20 @@ type ConnDialog struct {
 	protBtns                                                [3]widget.Clickable
 	colorBtns                                               []widget.Clickable
 	savePwBtn, sshBtn, roBtn, createBtn, showPw             widget.Clickable
-	testBtn, saveBtn, connectBtn, cancelBtn, urlBtn, advBtn widget.Clickable
+	testBtn, saveBtn, connectBtn, changeBtn, colorBtn       widget.Clickable
 	choiceSel                                               map[string]int // Info.Choices: selected value by parameter
 	choiceBtns                                              map[string][]widget.Clickable
 	paramEds                                                map[string]*widget.Editor // Info.Params, by parameter
-	advanced, pwVisible                                     bool
+	picking, focused, colorOpen, pwVisible                  bool
 	secretOf                                                map[string]string // typed for the other authentications, by label
 	pwKnown, sshKnown                                       bool              // a password (SSH secret) was stored when the form opened
 	saving                                                  bool              // waiting for the keyring
 	testing                                                 bool
 	testMsg                                                 string
 	testOK                                                  bool
+	section                                                 int // shown
+	urlLen                                                  int
+	railBtns                                                [secCount]widget.Clickable
 	err                                                     string
 	initial                                                 string // snapshot when opened
 }
@@ -98,6 +100,7 @@ func (a *App) openConnDialog(id string) {
 			}
 		}
 		d.host.SetText("localhost")
+		d.picking = true
 		d.initial = d.snapshot()
 	}
 	a.overlay = d
@@ -232,7 +235,6 @@ func (d *ConnDialog) load(c *db.Config) {
 		}
 	}
 	d.createFile = c.Param("create") == "true"
-	d.advanced = c.InitSQL != "" || len(ps) > 0
 	d.initial = d.snapshot()
 	d.loadSecrets(c.ID)
 }
@@ -491,7 +493,6 @@ func (d *ConnDialog) setParams(q url.Values) {
 	if len(ps) > 0 {
 		sort.Strings(ps)
 		d.params.SetText(strings.Join(ps, "\n"))
-		d.advanced = true
 	}
 }
 
@@ -523,7 +524,6 @@ func (d *ConnDialog) fillFrom(c db.Config) {
 	sort.Strings(ps)
 	d.params.SetText(strings.Join(ps, "\n"))
 	if len(ps) > 0 || c.TLS.Enabled() {
-		d.advanced = true
 	}
 }
 
@@ -760,11 +760,12 @@ func (d *ConnDialog) test() {
 }
 
 func (d *ConnDialog) Layout(gtx C) D {
-	a, th := d.app, d.app.th
+	if d.picking {
+		d.updatePicker(gtx)
+	}
 	for i := range d.drvBtns {
 		if d.drvBtns[i].Clicked(gtx) {
-			d.drv = i
-			d.testMsg, d.err = "", ""
+			d.pickDriver(i)
 		}
 	}
 	for i := range d.tlsBtns {
@@ -817,9 +818,6 @@ func (d *ConnDialog) Layout(gtx C) D {
 			}
 		}
 	}
-	if d.advBtn.Clicked(gtx) {
-		d.advanced = !d.advanced
-	}
 	if d.showPw.Clicked(gtx) {
 		d.pwVisible = !d.pwVisible
 		if d.pwVisible {
@@ -828,13 +826,11 @@ func (d *ConnDialog) Layout(gtx C) D {
 			d.password.Mask = '•'
 		}
 	}
-	if d.urlBtn.Clicked(gtx) {
-		if err := d.fromURL(d.urlEd.Text()); err != nil {
-			d.err = "URL: " + err.Error()
-		} else {
-			d.err = ""
-			d.urlEd.SetText("")
-		}
+	if d.changeBtn.Clicked(gtx) {
+		d.picking, d.focused, d.urlLen = true, false, 0
+	}
+	if d.colorBtn.Clicked(gtx) {
+		d.colorOpen = !d.colorOpen
 	}
 	if d.testBtn.Clicked(gtx) && !d.testing {
 		d.test()
@@ -845,289 +841,10 @@ func (d *ConnDialog) Layout(gtx C) D {
 	if d.connectBtn.Clicked(gtx) {
 		d.save(true)
 	}
-	if d.cancelBtn.Clicked(gtx) || d.d.close.Clicked(gtx) {
+	if d.d.close.Clicked(gtx) {
 		d.done = true
 	}
-	info := d.info()
-	title := "New connection"
-	if d.editing != "" {
-		title = "Edit connection"
-	}
-	lw := unit.Dp(120)
-	field := func(label string, ed *widget.Editor, hint string) layout.FlexChild {
-		return layout.Rigid(func(gtx C) D {
-			return formRow(gtx, th, label, lw, func(gtx C) D { return textField(gtx, th, ed, hint, false) })
-		})
-	}
-	d.d.err = d.err
-	return d.d.layout(gtx, th, 720, icDatabase, title, func(gtx C) D {
-		var ch []layout.FlexChild
-		ch = append(ch,
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Database") }),
-			layout.Rigid(func(gtx C) D { return d.layoutDrivers(gtx, th) }),
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Connection") }),
-			field("Name", &d.name, "my database"),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "From URL", lw, func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx C) D {
-							return textField(gtx, th, &d.urlEd, "paste postgres://user:pass@host:5432/db, redis://…, mongodb://…, nats://…", true)
-						}),
-						layout.Rigid(layout.Spacer{Width: 6}.Layout),
-						layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &d.urlBtn, nil, "Fill", pal.Text, pal.Hover) }),
-					)
-				})
-			}),
-		)
-		if info.Has(db.FieldFile) {
-			ch = append(ch, field("File", &d.file, "/path/to/database.sqlite"),
-				layout.Rigid(func(gtx C) D {
-					return layout.Inset{Left: lw}.Layout(gtx, func(gtx C) D {
-						return toggle(gtx, th, &d.createBtn, "Create the file if it doesn't exist", d.createFile)
-					})
-				}))
-		}
-		if info.Has(db.FieldHost) {
-			ch = append(ch, layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Host", lw, func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx C) D { return textField(gtx, th, &d.host, "localhost", false) }),
-						layout.Rigid(layout.Spacer{Width: 8}.Layout),
-						layout.Rigid(func(gtx C) D { return lbl(gtx, th, fontSans, 12.5, pal.Text, "Port") }),
-						layout.Rigid(layout.Spacer{Width: 8}.Layout),
-						layout.Rigid(func(gtx C) D {
-							gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(90), gtx.Dp(90)
-							return textField(gtx, th, &d.port, strconv.Itoa(info.DefaultPort), true)
-						}),
-					)
-				})
-			}))
-		}
-		if info.Has(db.FieldDatabase) {
-			lbl := info.DatabaseLabel
-			if lbl == "" {
-				lbl = "Database"
-			}
-			ch = append(ch, field(lbl, &d.database, info.DefaultDB))
-		}
-		// the choices naming the secret come before it
-		choices := func(secrets bool) {
-			for _, c := range info.Choices {
-				if (c.Secrets != nil) != secrets {
-					continue
-				}
-				ch = append(ch, layout.Rigid(func(gtx C) D {
-					return formRow(gtx, th, c.Label, lw, func(gtx C) D {
-						return segmented(gtx, th, d.choiceBtns[c.Param], c.Labels, d.choiceSel[c.Param])
-					})
-				}))
-				if c.Hint != "" {
-					ch = append(ch, layout.Rigid(func(gtx C) D {
-						return layout.Inset{Left: lw, Bottom: 4}.Layout(gtx, func(gtx C) D {
-							l := material.Body2(th, c.Hint)
-							l.Color, l.TextSize = pal.TextDim, 11.5
-							return l.Layout(gtx)
-						})
-					}))
-				}
-			}
-		}
-		choices(true)
-		secret, alone := d.secretLabel()
-		if info.Has(db.FieldUser) && !alone {
-			ch = append(ch, field("User", &d.user, info.DefaultUser))
-		}
-		if info.Has(db.FieldPassword) && secret != noSecret {
-			ch = append(ch, layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, secret, lw, func(gtx C) D {
-					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-						layout.Flexed(1, func(gtx C) D { return textField(gtx, th, &d.password, "", false) }),
-						layout.Rigid(func(gtx C) D {
-							ic := icEye
-							if d.pwVisible {
-								ic = icEyeOff
-							}
-							return layout.Inset{Left: 4}.Layout(gtx, func(gtx C) D { return iconOnly(gtx, &d.showPw, ic, 16) })
-						}),
-					)
-				})
-			}), layout.Rigid(func(gtx C) D {
-				return layout.Inset{Left: lw}.Layout(gtx, func(gtx C) D {
-					label := "Save the " + lowerFirst(secret) + " in the system keyring"
-					if !secrets.Available() {
-						label = "Remember the " + lowerFirst(secret) + " for this session (no system keyring available)"
-					}
-					return toggle(gtx, th, &d.savePwBtn, label, d.savePw)
-				})
-			}))
-		}
-		choices(false)
-		for _, p := range info.Params {
-			if p.Shown(d.param) {
-				ch = append(ch, field(p.Label, d.paramEd(p.Param), p.Hint))
-			}
-		}
-		if info.Caps.TLS {
-			ch = append(ch,
-				layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "TLS / SSL") }),
-				layout.Rigid(func(gtx C) D {
-					return formRow(gtx, th, "Mode", lw, func(gtx C) D { return segmented(gtx, th, d.tlsBtns[:], tlsLabels, d.tlsMode) })
-				}),
-			)
-			if d.tlsMode >= 2 {
-				ch = append(ch, field("CA certificate", &d.caFile, "/path/ca.pem (empty = system roots)"),
-					field("Client cert", &d.certFile, "optional"), field("Client key", &d.keyFile, "optional"))
-				if d.tlsMode == 4 {
-					ch = append(ch, field("Server name", &d.serverName, "host name in the certificate (default: host)"))
-				}
-			}
-		}
-		if info.Has(db.FieldHost) {
-			ch = append(ch,
-				layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "SSH tunnel") }),
-				layout.Rigid(func(gtx C) D { return toggle(gtx, th, &d.sshBtn, "Connect through an SSH bastion", d.useSSH) }),
-			)
-			if d.useSSH {
-				ch = append(ch,
-					layout.Rigid(func(gtx C) D {
-						return formRow(gtx, th, "SSH host", lw, func(gtx C) D {
-							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-								layout.Flexed(1, func(gtx C) D { return textField(gtx, th, &d.sshHost, "bastion.example.com", false) }),
-								layout.Rigid(layout.Spacer{Width: 8}.Layout),
-								layout.Rigid(func(gtx C) D {
-									gtx.Constraints.Min.X, gtx.Constraints.Max.X = gtx.Dp(90), gtx.Dp(90)
-									return textField(gtx, th, &d.sshPort, "22", true)
-								}),
-							)
-						})
-					}),
-					field("SSH user", &d.sshUser, ""),
-					layout.Rigid(func(gtx C) D {
-						return formRow(gtx, th, "Auth", lw, func(gtx C) D {
-							return segmented(gtx, th, d.sshBtns[:], []string{"Password", "Private key", "SSH agent"}, d.sshAuth)
-						})
-					}),
-				)
-				switch d.sshAuth {
-				case 0:
-					ch = append(ch, field("SSH password", &d.sshSecret, ""))
-				case 1:
-					ch = append(ch, field("Key file", &d.sshKey, "~/.ssh/id_ed25519"), field("Passphrase", &d.sshSecret, "if the key is encrypted"))
-				}
-			}
-		}
-		ch = append(ch,
-			layout.Rigid(func(gtx C) D { return sectionTitle(gtx, th, "Safety") }),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Production", lw, func(gtx C) D {
-					return segmented(gtx, th, d.protBtns[:], []string{"Auto (by name)", "Protected", "Not protected"}, d.protected)
-				})
-			}),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Left: lw}.Layout(gtx, func(gtx C) D {
-					l := material.Body2(th, "Protected: red frame, manual transactions by default, confirmations for changes (typed for destructive ones).")
-					l.Color, l.TextSize = pal.TextDim, 11.5
-					return l.Layout(gtx)
-				})
-			}),
-			layout.Rigid(layout.Spacer{Height: 6}.Layout),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Left: lw}.Layout(gtx, func(gtx C) D {
-					return toggle(gtx, th, &d.roBtn, "Read-only: block every statement that changes data or schema", d.readOnly)
-				})
-			}),
-			layout.Rigid(func(gtx C) D {
-				return formRow(gtx, th, "Color", lw, func(gtx C) D { return d.layoutColors(gtx) })
-			}),
-			layout.Rigid(func(gtx C) D {
-				return layout.Inset{Top: 8}.Layout(gtx, func(gtx C) D {
-					ic := icCollapse
-					if d.advanced {
-						ic = icExpand
-					}
-					return d.advBtn.Layout(gtx, func(gtx C) D { return iconText(gtx, th, ic, 12, pal.TextDim, "Advanced") })
-				})
-			}),
-		)
-		if d.advanced {
-			ch = append(ch,
-				layout.Rigid(layout.Spacer{Height: 8}.Layout),
-				layout.Rigid(func(gtx C) D {
-					return formRow(gtx, th, "Parameters", lw, func(gtx C) D { return textArea(gtx, th, &d.params, "driver options, one key=value per line", 70) })
-				}),
-				layout.Rigid(func(gtx C) D {
-					return formRow(gtx, th, "On connect", lw, func(gtx C) D {
-						return textArea(gtx, th, &d.initSQL, "statements run on every new session, e.g. SET search_path TO app", 70)
-					})
-				}),
-			)
-		}
-		return layout.Flex{Axis: layout.Vertical}.Layout(gtx, ch...)
-	}, footerButtons(func(gtx C) D {
-		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-			layout.Rigid(func(gtx C) D { return pillButton(gtx, th, &d.testBtn, icPlug, "Test", pal.Text, pal.Hover) }),
-			layout.Rigid(layout.Spacer{Width: 10}.Layout),
-			layout.Flexed(1, func(gtx C) D {
-				if d.testMsg == "" {
-					return D{}
-				}
-				c := pal.Err
-				if d.testOK {
-					c = pal.Ok
-				} else if d.testing {
-					c = pal.TextDim
-				}
-				return a.tipLbl(gtx, "conntest", fontSans, 12, c, d.testMsg)
-			}),
-		)
-	},
-		func(gtx C) D { return pillButton(gtx, th, &d.cancelBtn, nil, "Cancel", pal.Text, pal.Hover) },
-		func(gtx C) D { return pillButton(gtx, th, &d.saveBtn, nil, "Save", pal.Text, pal.Hover) },
-		func(gtx C) D { return button(gtx, th, &d.connectBtn, "Save & connect", pal.Accent) },
-	))
-}
-
-// layoutDrivers draws the driver tiles.
-func (d *ConnDialog) layoutDrivers(gtx C, th *material.Theme) D {
-	perRow := 5
-	var rows []layout.FlexChild
-	for start := 0; start < len(d.drivers); start += perRow {
-		start := start
-		rows = append(rows, layout.Rigid(func(gtx C) D {
-			var ch []layout.FlexChild
-			for i := start; i < min(start+perRow, len(d.drivers)); i++ {
-				i := i
-				ch = append(ch, layout.Flexed(1, func(gtx C) D {
-					return layout.Inset{Right: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
-						return d.drvBtns[i].Layout(gtx, func(gtx C) D {
-							sel := i == d.drv
-							b, c := pal.Bg, pal.Text
-							if sel {
-								b, c = pal.Selected, pal.TextBright
-							} else if d.drvBtns[i].Hovered() {
-								b = pal.Hover
-							}
-							border := pal.Border
-							if sel {
-								border = pal.Accent
-							}
-							return rborder(gtx, border, b, 6, func(gtx C) D {
-								gtx.Constraints.Min.X = gtx.Constraints.Max.X
-								return insetHV(8, 7).Layout(gtx, func(gtx C) D {
-									return iconText(gtx, th, icDatabase, 12, c, d.drivers[i].Info().Name)
-								})
-							})
-						})
-					})
-				}))
-			}
-			for i := len(ch); i < perRow; i++ {
-				ch = append(ch, layout.Flexed(1, func(gtx C) D { return D{} }))
-			}
-			return layout.Flex{}.Layout(gtx, ch...)
-		}))
-	}
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx, rows...)
+	return d.layoutForm(gtx)
 }
 
 func (d *ConnDialog) layoutColors(gtx C) D {

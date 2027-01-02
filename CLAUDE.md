@@ -67,7 +67,8 @@ driver-neutral database API with one adapter per database.
   revision are refused. `internal/db/cmdlang`: lexer/splitter shared by command consoles.
   All pure Go.
 - `internal/ui`: Gio app. `editor.go`/`editbuf.go`/`completion.go`/`findbar.go` (SQL editor),
-  `grid.go` (data grid), `console.go`, `tableview.go`, `sidebar.go`, `connform.go`, `conns.go`
+  `grid.go` (data grid), `console.go`, `tableview.go`, `sidebar.go`, `connform.go` (layout in
+  `connlayout.go`; rail of sections, switches and steppers shared with `prefspanel.go` in `formkit.go`), `conns.go`
   (connection state + metadata cache), `aipanel.go`. Editing rows: every change of a cell goes through `setCell`/`setSpecial` in
   `rowedit.go` (paste, duplicate, multi-row edits; reports what it skipped), stays pending and is saved by `TableTab.review`;
   `paste.go` (clipboard parsing, typed values of the last copy), `rowview.go` (Row tab of the value drawer), `fklinks.go`
