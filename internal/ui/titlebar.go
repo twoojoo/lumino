@@ -81,13 +81,8 @@ func (t *TitleBar) Layout(gtx C) D {
 	if nativeWindowControls {
 		ctrlW, brandX = 0, gtx.Dp(trafficLightsWidth)
 	}
-	bw := min(gtx.Dp(420), max(gtx.Dp(160), w-2*sideW-ctrlW))
 	bh := gtx.Dp(28)
-	sx := (w - bw) / 2
 
-	nsX := sideW + gtx.Dp(10)
-	var nsDims D
-	_ = nsX
 	// drag handles on the empty regions
 	moveRect := func(r image.Rectangle) {
 		if r.Dx() <= 0 {
@@ -97,7 +92,6 @@ func (t *TitleBar) Layout(gtx C) D {
 		system.ActionInputOp(system.ActionMove).Add(gtx.Ops)
 		st.Pop()
 	}
-	moveRect(image.Rect(0, 0, sx, h))
 	// theme toggle + assistant, left of the window controls
 	var aiCall op.CallOp
 	var aiDims D
@@ -114,7 +108,6 @@ func (t *TitleBar) Layout(gtx C) D {
 				if pal.Light {
 					ic = icSun
 				}
-				_ = nsDims
 				return layout.Inset{Right: 4}.Layout(gtx, func(gtx C) D { return iconOnly(gtx, &t.themeBtn, ic, 16) })
 			}),
 			layout.Rigid(func(gtx C) D { return t.aiButton(gtx) }),
@@ -128,6 +121,7 @@ func (t *TitleBar) Layout(gtx C) D {
 	}
 	aiX := w - ctrlW - edge - aiDims.Size.X
 	// policy badges, right-aligned before the toolbar buttons
+	right := aiX
 	{
 		m := op.Record(gtx.Ops)
 		bg := gtx
@@ -138,12 +132,14 @@ func (t *TitleBar) Layout(gtx C) D {
 		}
 		call := m.Stop()
 		if bd.Size.X > 0 {
-			x := max(sx+bw+gtx.Dp(8), aiX-bd.Size.X-gtx.Dp(12))
-			st := op.Offset(image.Pt(x, (h-bd.Size.Y)/2)).Push(gtx.Ops)
+			right = aiX - bd.Size.X - gtx.Dp(12)
+			st := op.Offset(image.Pt(right, (h-bd.Size.Y)/2)).Push(gtx.Ops)
 			call.Add(gtx.Ops)
 			st.Pop()
 		}
 	}
+	sx, bw := searchBoxSpan(w, sideW+gtx.Dp(10), right-gtx.Dp(8), gtx.Dp(420), gtx.Dp(90), gtx.Dp(36))
+	moveRect(image.Rect(0, 0, sx, h))
 	moveRect(image.Rect(sx+bw, 0, aiX, h))
 	if aiDims.Size.X > 0 {
 		moveRect(image.Rect(aiX+aiDims.Size.X, 0, w-ctrlW, h))
@@ -168,8 +164,13 @@ func (t *TitleBar) Layout(gtx C) D {
 	st.Pop()
 	t.layoutGithub(gtx, brandX+markW, sideW, h, dim)
 
-	// command/search box, centered on the window
-	{
+	// command/search box: what doesn't fit is left out
+	if bw > 0 {
+		hint := "Search objects, connections, commands…"
+		if bw < gtx.Dp(320) {
+			hint = "Search…"
+		}
+		iconOnly, chip := bw < gtx.Dp(90), bw >= gtx.Dp(170)
 		st := op.Offset(image.Pt(sx, (h-bh)/2)).Push(gtx.Ops)
 		sg := gtx
 		sg.Constraints = layout.Exact(image.Pt(bw, bh))
@@ -180,6 +181,9 @@ func (t *TitleBar) Layout(gtx C) D {
 			}
 			return rborder(gtx, b, pal.Bg, 7, func(gtx C) D {
 				gtx.Constraints.Min = gtx.Constraints.Max
+				if iconOnly {
+					return layout.Center.Layout(gtx, func(gtx C) D { return mdi(gtx, icSearch, pal.TextDim, 15) })
+				}
 				return insetHV(10, 0).Layout(gtx, func(gtx C) D {
 					return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
 						layout.Rigid(func(gtx C) D { return mdi(gtx, icSearch, pal.TextDim, 15) }),
@@ -187,10 +191,15 @@ func (t *TitleBar) Layout(gtx C) D {
 						layout.Flexed(1, func(gtx C) D {
 							gtx.Constraints.Min.Y = gtx.Constraints.Max.Y
 							return layout.W.Layout(gtx, func(gtx C) D {
-								return lbl(gtx, th, fontSans, 12, pal.TextDim, "Search objects, connections, commands…")
+								return lbl(gtx, th, fontSans, 12, pal.TextDim, hint)
 							})
 						}),
-						layout.Rigid(func(gtx C) D { return keyChip(gtx, th, shortcutLabel("K")) }),
+						layout.Rigid(func(gtx C) D {
+							if !chip {
+								return D{}
+							}
+							return keyChip(gtx, th, shortcutLabel("K"))
+						}),
 					)
 				})
 			})
@@ -218,6 +227,21 @@ func (t *TitleBar) Layout(gtx C) D {
 	)
 	st.Pop()
 	return D{Size: image.Pt(w, h)}
+}
+
+// searchBoxSpan places the search box between lo and hi: centered on the
+// window as long as it fits there, else moved and then narrowed to stay clear
+// of what is at its sides. Narrower than small it becomes a button as wide as
+// icon; the width is 0 when not even that fits.
+func searchBoxSpan(win, lo, hi, full, small, icon int) (x, width int) {
+	width = min(full, hi-lo)
+	if width < small {
+		width = icon
+	}
+	if hi-lo < width {
+		return lo, 0
+	}
+	return max(lo, min((win-width)/2, hi-width)), width
 }
 
 func keyChip(gtx C, th *material.Theme, k string) D {
