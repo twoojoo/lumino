@@ -722,6 +722,10 @@ func (a *App) layoutPolicyFrame(gtx C) {
 	sz := gtx.Constraints.Max
 	th := gtx.Dp(2)
 	c := pal.Err
+	if a.cornerRadius > 0 {
+		a.strokeWindow(gtx, c, th)
+		return
+	}
 	fillRect(gtx, c, image.Rect(0, 0, sz.X, th))
 	fillRect(gtx, c, image.Rect(0, sz.Y-th, sz.X, sz.Y))
 	fillRect(gtx, c, image.Rect(0, 0, th, sz.Y))

@@ -52,6 +52,11 @@ type Config struct {
 	// decoHeight is the height of the fallback decoration for platforms such
 	// as Wayland that may need fallback client-side decorations.
 	decoHeight unit.Dp
+	// CornerRadius is the radius in pixels of the corners cut from the
+	// window, 0 when they are square (lumino patch, see [CornerRadius]).
+	CornerRadius int
+	// wantRadius is the radius asked for by the CornerRadius option.
+	wantRadius int
 }
 
 // ConfigEvent is sent whenever the configuration of a Window changes.

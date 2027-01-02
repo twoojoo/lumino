@@ -26,6 +26,10 @@ type wlContext struct {
 	win *window
 	*egl.Context
 	eglWin *C.struct_wl_egl_window
+	// corners is nil until the first window with rounded corners.
+	corners *cornerMask
+	// width and height are the size of the frames.
+	width, height int
 }
 
 func init() {
@@ -52,7 +56,7 @@ func init() {
 		// wait for callbacks that may never arrive.
 		ctx.EnableVSync(false)
 
-		return &wlContext{Context: ctx, win: w, eglWin: eglWin}, nil
+		return &wlContext{Context: ctx, win: w, eglWin: eglWin, width: width, height: height}, nil
 	}
 }
 
@@ -73,7 +77,24 @@ func (c *wlContext) Refresh() error {
 		return errors.New("wayland: no surface")
 	}
 	C.wl_egl_window_resize(c.eglWin, C.int(width), C.int(height), 0, 0)
+	c.width, c.height = width, height
 	return nil
+}
+
+// Present cuts the rounded corners (lumino patch) and shows the frame.
+func (c *wlContext) Present() error {
+	if r := c.win.config.CornerRadius; r > 0 && !c.win.squareOnly {
+		if c.corners == nil {
+			m, err := newCornerMask()
+			if err != nil {
+				c.win.squareOnly = true
+				return c.Context.Present()
+			}
+			c.corners = m
+		}
+		c.corners.apply(c.width, c.height, r)
+	}
+	return c.Context.Present()
 }
 
 func (c *wlContext) Lock() error {
