@@ -7,6 +7,9 @@
 #  - allow dragging maximized windows (compositor restores them)
 #  - double-click on a move area toggles maximize
 #  - right-click on a move area opens the compositor window menu
+#  - rounded corners and shadow on request (app.CornerRadius): wayland_frame.go,
+#    wayland_shadow.go, egl_wayland_corners.go
+#  - frames that replace one not drawn yet keep its request to follow a resize
 # Patches (macOS):
 #  - keep the native traffic lights visible on undecorated windows
 #  - double-click on a move area zooms the window

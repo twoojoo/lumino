@@ -1,0 +1,850 @@
+diff --git a/app/egl_wayland.go b/app/egl_wayland.go
+index 913c534..014f02e 100644
+--- a/app/egl_wayland.go
++++ b/app/egl_wayland.go
+@@ -26,6 +26,10 @@ type wlContext struct {
+ 	win *window
+ 	*egl.Context
+ 	eglWin *C.struct_wl_egl_window
++	// corners is nil until the first window with rounded corners.
++	corners *cornerMask
++	// width and height are the size of the frames.
++	width, height int
+ }
+ 
+ func init() {
+@@ -52,7 +56,7 @@ func init() {
+ 		// wait for callbacks that may never arrive.
+ 		ctx.EnableVSync(false)
+ 
+-		return &wlContext{Context: ctx, win: w, eglWin: eglWin}, nil
++		return &wlContext{Context: ctx, win: w, eglWin: eglWin, width: width, height: height}, nil
+ 	}
+ }
+ 
+@@ -73,9 +77,26 @@ func (c *wlContext) Refresh() error {
+ 		return errors.New("wayland: no surface")
+ 	}
+ 	C.wl_egl_window_resize(c.eglWin, C.int(width), C.int(height), 0, 0)
++	c.width, c.height = width, height
+ 	return nil
+ }
+ 
++// Present cuts the rounded corners (lumino patch) and shows the frame.
++func (c *wlContext) Present() error {
++	if r := c.win.config.CornerRadius; r > 0 && !c.win.squareOnly {
++		if c.corners == nil {
++			m, err := newCornerMask()
++			if err != nil {
++				c.win.squareOnly = true
++				return c.Context.Present()
++			}
++			c.corners = m
++		}
++		c.corners.apply(c.width, c.height, r)
++	}
++	return c.Context.Present()
++}
++
+ func (c *wlContext) Lock() error {
+ 	return c.Context.MakeCurrent()
+ }
+diff --git a/app/egl_wayland_corners.go b/app/egl_wayland_corners.go
+new file mode 100644
+index 0000000..5ec018b
+--- /dev/null
++++ b/app/egl_wayland_corners.go
+@@ -0,0 +1,126 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++//go:build ((linux && !android) || freebsd) && !nowayland && !noopengl
++
++package app
++
++import (
++	"errors"
++
++	"gioui.org/internal/gl"
++)
++
++// cornerMask cuts the corners of rendered frames (lumino patch, see
++// wayland_frame.go).
++type cornerMask struct {
++	f      *gl.Functions
++	prog   gl.Program
++	vao    gl.VertexArray
++	corner gl.Uniform
++	gamma  gl.Uniform
++	// srgb tells that the window's framebuffer blends linear colors.
++	srgb bool
++}
++
++const (
++	glSrcColor        = 0x0300
++	glSrcAlpha        = 0x0302
++	glAlphaBits       = 0x0D55
++	glDrawFramebuffer = 0x8CA9
++
++	// A triangle that covers the viewport.
++	cornerVertSrc = `#version 300 es
++void main() {
++	gl_Position = vec4(float((gl_VertexID & 1) << 2) - 1.0, float((gl_VertexID & 2) << 1) - 1.0, 0.0, 1.0);
++}`
++	cornerFragSrc = `#version 300 es
++precision highp float;
++uniform vec3 corner; // center and radius
++uniform float gamma;
++out vec4 color;
++void main() {
++	float cov = clamp(corner.z - distance(gl_FragCoord.xy, corner.xy) + 0.5, 0.0, 1.0);
++	color = vec4(vec3(pow(cov, gamma)), cov);
++}`
++)
++
++// newCornerMask needs the window's context to be current.
++func newCornerMask() (*cornerMask, error) {
++	f, err := gl.NewFunctions(nil, false)
++	if err != nil {
++		return nil, err
++	}
++	ver, gles, err := gl.ParseGLVersion(f.GetString(gl.VERSION))
++	if err != nil {
++		return nil, err
++	}
++	if !gles || ver[0] < 3 {
++		return nil, errors.New("rounded corners need OpenGL ES 3")
++	}
++	m := &cornerMask{f: f}
++	draw := gl.Framebuffer(f.GetBinding(gl.FRAMEBUFFER_BINDING))
++	f.BindFramebuffer(glDrawFramebuffer, gl.Framebuffer{})
++	alpha := f.GetInteger(glAlphaBits)
++	m.srgb = f.GetFramebufferAttachmentParameteri(gl.FRAMEBUFFER, gl.BACK, gl.FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING) != gl.LINEAR
++	f.BindFramebuffer(glDrawFramebuffer, draw)
++	if alpha == 0 {
++		return nil, errors.New("rounded corners need a framebuffer with alpha")
++	}
++	m.prog, err = gl.CreateProgram(f, cornerVertSrc, cornerFragSrc, nil)
++	if err != nil {
++		return nil, err
++	}
++	m.corner = f.GetUniformLocation(m.prog, "corner")
++	m.gamma = f.GetUniformLocation(m.prog, "gamma")
++	m.vao = f.CreateVertexArray()
++	return m, nil
++}
++
++// apply multiplies color and opacity of the pixels in the corners by their
++// coverage. The renderer caches the OpenGL state: leave it as it was.
++func (m *cornerMask) apply(width, height, radius int) {
++	f := m.f
++	draw := gl.Framebuffer(f.GetBinding(gl.FRAMEBUFFER_BINDING))
++	prog := gl.Program(f.GetBinding(gl.CURRENT_PROGRAM))
++	vao := gl.VertexArray(f.GetBinding(gl.VERTEX_ARRAY_BINDING))
++	view := f.GetInteger4(gl.VIEWPORT)
++	blend := f.IsEnabled(gl.BLEND)
++	srcRGB, dstRGB := gl.Enum(f.GetInteger(gl.BLEND_SRC_RGB)), gl.Enum(f.GetInteger(gl.BLEND_DST_RGB))
++	srcA, dstA := gl.Enum(f.GetInteger(gl.BLEND_SRC_ALPHA)), gl.Enum(f.GetInteger(gl.BLEND_DST_ALPHA))
++
++	f.BindFramebuffer(glDrawFramebuffer, gl.Framebuffer{})
++	f.UseProgram(m.prog)
++	f.BindVertexArray(m.vao)
++	f.Enable(gl.BLEND)
++	f.BlendFuncSeparate(gl.ZERO, glSrcColor, gl.ZERO, glSrcAlpha)
++	// Compositors expect encoded colors multiplied by alpha.
++	gamma := float32(1)
++	if m.srgb {
++		gamma = 2.2
++	}
++	f.Uniform1f(m.gamma, gamma)
++	r := float32(radius)
++	for _, x := range [...]int{0, width - radius} {
++		for _, y := range [...]int{0, height - radius} {
++			cx, cy := r, r
++			if x > 0 {
++				cx = float32(x)
++			}
++			if y > 0 {
++				cy = float32(y)
++			}
++			f.Viewport(x, y, radius, radius)
++			f.Uniform3f(m.corner, cx, cy, r)
++			f.DrawArrays(gl.TRIANGLES, 0, 3)
++		}
++	}
++
++	f.BlendFuncSeparate(srcRGB, dstRGB, srcA, dstA)
++	if !blend {
++		f.Disable(gl.BLEND)
++	}
++	f.Viewport(view[0], view[1], view[2], view[3])
++	f.BindVertexArray(vao)
++	f.UseProgram(prog)
++	f.BindFramebuffer(glDrawFramebuffer, draw)
++}
+diff --git a/app/os.go b/app/os.go
+index 6da6d34..2f0c4f2 100644
+--- a/app/os.go
++++ b/app/os.go
+@@ -52,6 +52,11 @@ type Config struct {
+ 	// decoHeight is the height of the fallback decoration for platforms such
+ 	// as Wayland that may need fallback client-side decorations.
+ 	decoHeight unit.Dp
++	// CornerRadius is the radius in pixels of the corners cut from the
++	// window, 0 when they are square (lumino patch, see [CornerRadius]).
++	CornerRadius int
++	// wantRadius is the radius asked for by the CornerRadius option.
++	wantRadius int
+ }
+ 
+ // ConfigEvent is sent whenever the configuration of a Window changes.
+diff --git a/app/os_wayland.go b/app/os_wayland.go
+index 5d53f64..5756c9a 100644
+--- a/app/os_wayland.go
++++ b/app/os_wayland.go
+@@ -86,6 +86,7 @@ type wlDisplay struct {
+ 	wm                *C.struct_xdg_wm_base
+ 	imm               *C.struct_zwp_text_input_manager_v3
+ 	shm               *C.struct_wl_shm
++	subcompositor     *C.struct_wl_subcompositor
+ 	dataDeviceManager *C.struct_wl_data_device_manager
+ 	decor             *C.struct_zxdg_decoration_manager_v1
+ 	seat              *wlSeat
+@@ -219,6 +220,15 @@ type window struct {
+ 	lastMovePress time.Duration
+ 	lastMovePos   f32.Point
+ 	inCompositor bool        // window is moving or being resized
++	// lumino patch: rounded corners and shadow, see wayland_frame.go.
++	frame     waylandFrame
++	activated bool // the compositor shows the window as active
++	attached  bool // maximized, full screen or tiled
++	// squareOnly is set when the graphics context can't cut corners.
++	squareOnly bool
++	// Surfaces of the last pointer and touch focus: the window or a strip
++	// of its shadow.
++	pointerSurf, touchSurf *C.struct_wl_surface
+ 
+ 	clipReads chan transfer.DataEvent
+ 
+@@ -589,7 +599,7 @@ func gio_onToplevelConfigure(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel,
+ 	w := callbackLoad(data).(*window)
+ 	// kubeon patch: track maximized/fullscreen state changes initiated by
+ 	// the compositor (keyboard shortcuts, drag-to-top, drag-to-restore).
+-	maximized, fullscreen, activated := false, false, false
++	maximized, fullscreen, activated, tiled := false, false, false, false
+ 	if states != nil && states.size > 0 {
+ 		n := int(states.size) / 4
+ 		for _, st := range unsafe.Slice((*C.uint32_t)(states.data), n) {
+@@ -600,9 +610,13 @@ func gio_onToplevelConfigure(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel,
+ 				fullscreen = true
+ 			case C.XDG_TOPLEVEL_STATE_ACTIVATED:
+ 				activated = true
++			case C.XDG_TOPLEVEL_STATE_TILED_LEFT, C.XDG_TOPLEVEL_STATE_TILED_RIGHT,
++				C.XDG_TOPLEVEL_STATE_TILED_TOP, C.XDG_TOPLEVEL_STATE_TILED_BOTTOM:
++				tiled = true
+ 			}
+ 		}
+ 	}
++	w.activated, w.attached = activated, maximized || fullscreen || tiled
+ 	prevMode := w.config.Mode
+ 	switch {
+ 	case fullscreen:
+@@ -764,7 +778,10 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
+ 	case "wl_shm":
+ 		d.shm = (*C.struct_wl_shm)(C.wl_registry_bind(reg, name, &C.wl_shm_interface, 1))
+ 	case "xdg_wm_base":
+-		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, 1))
++		// lumino patch: version 2 adds the tiled states.
++		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, min(version, 2)))
++	case "wl_subcompositor":
++		d.subcompositor = (*C.struct_wl_subcompositor)(C.wl_registry_bind(reg, name, &C.wl_subcompositor_interface, 1))
+ 	case "zxdg_decoration_manager_v1":
+ 		d.decor = (*C.struct_zxdg_decoration_manager_v1)(C.wl_registry_bind(reg, name, &C.zxdg_decoration_manager_v1_interface, 1))
+ 	case "zwp_text_input_manager_v3":
+@@ -857,10 +874,8 @@ func gio_onTouchDown(data unsafe.Pointer, touch *C.struct_wl_touch, serial, t C.
+ 	s.serial = serial
+ 	w := callbackLoad(unsafe.Pointer(surf)).(*window)
+ 	s.touchFoci[id] = w
+-	w.lastTouch = f32.Point{
+-		X: fromFixed(x) * float32(w.scale),
+-		Y: fromFixed(y) * float32(w.scale),
+-	}
++	w.touchSurf = surf
++	w.lastTouch = w.surfacePos(w.touchSurf, x, y)
+ 	w.ProcessEvent(pointer.Event{
+ 		Kind:      pointer.Press,
+ 		Source:    pointer.Touch,
+@@ -891,10 +906,7 @@ func gio_onTouchUp(data unsafe.Pointer, touch *C.struct_wl_touch, serial, t C.ui
+ func gio_onTouchMotion(data unsafe.Pointer, touch *C.struct_wl_touch, t C.uint32_t, id C.int32_t, x, y C.wl_fixed_t) {
+ 	s := callbackLoad(data).(*wlSeat)
+ 	w := s.touchFoci[id]
+-	w.lastTouch = f32.Point{
+-		X: fromFixed(x) * float32(w.scale),
+-		Y: fromFixed(y) * float32(w.scale),
+-	}
++	w.lastTouch = w.surfacePos(w.touchSurf, x, y)
+ 	w.ProcessEvent(pointer.Event{
+ 		Kind:      pointer.Move,
+ 		Position:  w.lastTouch,
+@@ -928,9 +940,11 @@ func gio_onPointerEnter(data unsafe.Pointer, pointer *C.struct_wl_pointer, seria
+ 	s.pointerSerial = serial
+ 	w := callbackLoad(unsafe.Pointer(surf)).(*window)
+ 	s.pointerFocus = w
+-	w.setCursor(pointer, serial)
+ 	// kubeon: scale like onPointerMotion (HiDPI double-click detection)
+-	w.lastPos = f32.Point{X: fromFixed(x) * float32(w.scale), Y: fromFixed(y) * float32(w.scale)}
++	w.pointerSurf = surf
++	w.lastPos = w.surfacePos(surf, x, y)
++	w.cursor.system, _ = w.systemGesture()
++	w.setCursor(pointer, serial)
+ }
+ 
+ //export gio_onPointerLeave
+@@ -1154,6 +1168,7 @@ func (w *window) Configure(options []Option) {
+ 	cnf := w.config
+ 	cnf.apply(cfg, options)
+ 	w.config.decoHeight = cnf.decoHeight
++	w.config.wantRadius = cnf.wantRadius
+ 
+ 	switch cnf.Mode {
+ 	case Fullscreen:
+@@ -1646,6 +1661,7 @@ func (w *window) destroy() {
+ 	if w.cursor.theme != nil {
+ 		C.wl_cursor_theme_destroy(w.cursor.theme)
+ 	}
++	w.destroyShadow()
+ 	if w.topLvl != nil {
+ 		C.xdg_toplevel_destroy(w.topLvl)
+ 	}
+@@ -1929,10 +1945,7 @@ func (w *window) flushScroll() {
+ 
+ func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
+ 	w.flushScroll()
+-	w.lastPos = f32.Point{
+-		X: fromFixed(x) * float32(w.scale),
+-		Y: fromFixed(y) * float32(w.scale),
+-	}
++	w.lastPos = w.surfacePos(w.pointerSurf, x, y)
+ 	w.ProcessEvent(pointer.Event{
+ 		Kind:      pointer.Move,
+ 		Position:  w.lastPos,
+@@ -1961,6 +1974,15 @@ func (w *window) systemGesture() (*C.struct_wl_cursor, C.uint32_t) {
+ 	south := y >= size.Y-border
+ 	west := x <= border
+ 	east := x >= size.X-border
++	if r := w.cornerRadius() * w.scale; r > 0 {
++		// lumino patch: what is left out of rounded corners resizes the
++		// window, and near them so do the edges diagonally.
++		dx, dy := max(r-x, x-(size.X-1-r)), max(r-y, y-(size.Y-1-r))
++		if dx > 0 && dy > 0 && (north || south || west || east || dx*dx+dy*dy > r*r) {
++			north, south = y < size.Y/2, y >= size.Y/2
++			west, east = x < size.X/2, x >= size.X/2
++		}
++	}
+ 
+ 	switch {
+ 	default:
+@@ -1988,7 +2010,13 @@ func (w *window) systemGesture() (*C.struct_wl_cursor, C.uint32_t) {
+ 
+ func (w *window) updateOpaqueRegion() {
+ 	reg := C.wl_compositor_create_region(w.disp.compositor)
+-	C.wl_region_add(reg, 0, 0, C.int32_t(w.size.X), C.int32_t(w.size.Y))
++	if r := w.cornerRadius(); r > 0 {
++		// lumino patch: rounded corners are transparent.
++		C.wl_region_add(reg, 0, C.int32_t(r), C.int32_t(w.size.X), C.int32_t(w.size.Y-2*r))
++		C.wl_region_add(reg, C.int32_t(r), 0, C.int32_t(w.size.X-2*r), C.int32_t(w.size.Y))
++	} else {
++		C.wl_region_add(reg, 0, 0, C.int32_t(w.size.X), C.int32_t(w.size.Y))
++	}
+ 	C.wl_surface_set_opaque_region(w.surf, reg)
+ 	C.wl_region_destroy(reg)
+ }
+@@ -2043,6 +2071,7 @@ func (w *window) draw(sync bool) {
+ 	if !redrawAnim && !sync {
+ 		return
+ 	}
++	w.updateFrame()
+ 	if anim {
+ 		w.lastFrameCallback = C.wl_surface_frame(w.surf)
+ 		// Use the surface as listener data for gio_onFrameDone.
+@@ -2165,6 +2194,7 @@ func (w *window) NewContext() (context, error) {
+ 	if f := newWaylandVulkanContext; f != nil {
+ 		c, err := f(w)
+ 		if err == nil {
++			w.squareOnly = true // lumino patch: only the EGL context cuts corners
+ 			return c, nil
+ 		}
+ 		firstErr = err
+@@ -2259,6 +2289,9 @@ func (d *wlDisplay) destroy() {
+ 	if d.shm != nil {
+ 		C.wl_shm_destroy(d.shm)
+ 	}
++	if d.subcompositor != nil {
++		C.wl_subcompositor_destroy(d.subcompositor)
++	}
+ 	if d.compositor != nil {
+ 		C.wl_compositor_destroy(d.compositor)
+ 	}
+diff --git a/app/wayland_frame.go b/app/wayland_frame.go
+new file mode 100644
+index 0000000..6459c28
+--- /dev/null
++++ b/app/wayland_frame.go
+@@ -0,0 +1,242 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++//go:build ((linux && !android) || freebsd) && !nowayland
++
++package app
++
++// lumino patch: windows with rounded corners and a shadow, for desktops that
++// leave both to applications (see CornerRadius).
++//
++// The shadow is made of four strips around the window, subsurfaces placed
++// below it: the window's own surface, and so the coordinates of its content
++// and events, is the same with and without them. The corners are cut from
++// the rendered frame by the graphics context (egl_wayland_corners.go).
++
++import (
++	"fmt"
++	"image"
++	"os"
++	"unsafe"
++
++	"gioui.org/f32"
++)
++
++/*
++#include <wayland-client.h>
++#include "wayland_xdg_shell.h"
++*/
++import "C"
++
++// resizeGrip is how far outside the window its edges can be dragged.
++const resizeGrip = 10
++
++// waylandFrame is what surrounds the content of a window.
++type waylandFrame struct {
++	state  frameState
++	strips [4]shadowStrip
++	shadow *windowShadow
++	// of the cached shadow
++	shadowRadius, shadowScale int
++	shadowActive              bool
++}
++
++// frameState is everything the frame depends on.
++type frameState struct {
++	size   image.Point
++	scale  int
++	radius int
++	active bool
++}
++
++type shadowStrip struct {
++	surf *C.struct_wl_surface
++	sub  *C.struct_wl_subsurface
++	buf  *C.struct_wl_buffer
++	// origin is the position relative to the window.
++	origin image.Point
++}
++
++// cornerRadius returns the radius of the corners in surface-local
++// coordinates, 0 when they are square: not asked for, not possible, or the
++// window touches the edges of the screen or of other windows.
++func (w *window) cornerRadius() int {
++	r := w.config.wantRadius
++	if r <= 0 || w.squareOnly || w.attached || w.config.Decorated || w.disp.subcompositor == nil ||
++		w.size.X < 2*r || w.size.Y < 2*r {
++		return 0
++	}
++	return r
++}
++
++// updateFrame brings shadow, opaque region and geometry up to date. They are
++// applied along with the next frame of the window.
++func (w *window) updateFrame() {
++	st := frameState{size: w.size, scale: w.scale, radius: w.cornerRadius(), active: w.activated}
++	prev := w.frame.state
++	if st == prev || (st.radius == 0 && prev == (frameState{})) {
++		return
++	}
++	w.frame.state = st
++	w.updateOpaqueRegion()
++	// Without it, the geometry would include the shadow.
++	C.xdg_surface_set_window_geometry(w.wmSurf, 0, 0, C.int32_t(st.size.X), C.int32_t(st.size.Y))
++	if st.radius == 0 {
++		w.hideShadow()
++	} else if err := w.showShadow(st); err != nil {
++		fmt.Fprintln(os.Stderr, "gio: window shadow:", err)
++		w.hideShadow()
++	}
++	if px := st.radius * st.scale; px != w.config.CornerRadius {
++		w.config.CornerRadius = px
++		w.ProcessEvent(ConfigEvent{Config: w.config})
++	}
++}
++
++func (w *window) showShadow(st frameState) error {
++	f := &w.frame
++	if f.shadow == nil || f.shadowRadius != st.radius || f.shadowScale != st.scale || f.shadowActive != st.active {
++		layers := shadowUnfocused
++		if st.active {
++			layers = shadowFocused
++		}
++		f.shadow = newWindowShadow(layers, st.radius, st.scale)
++		f.shadowRadius, f.shadowScale, f.shadowActive = st.radius, st.scale, st.active
++	}
++	// The strips above and below reach under the window as far as its
++	// corners do.
++	const m = shadowMargin
++	sz, r := st.size, st.radius
++	rects := [...]image.Rectangle{
++		image.Rect(-m, -m, sz.X+m, r),
++		image.Rect(-m, sz.Y-r, sz.X+m, sz.Y+m),
++		image.Rect(-m, r, 0, sz.Y-r),
++		image.Rect(sz.X, r, sz.X+m, sz.Y-r),
++	}
++	grip := image.Rectangle{Max: sz}.Inset(-resizeGrip)
++	for i, rect := range rects {
++		s := &f.strips[i]
++		if s.surf == nil {
++			if err := w.createStrip(s); err != nil {
++				return err
++			}
++		}
++		if rect.Empty() {
++			s.clear()
++			continue
++		}
++		px := image.Rectangle{Min: rect.Min.Mul(st.scale), Max: rect.Max.Mul(st.scale)}
++		pix := make([]uint32, px.Dx()*px.Dy())
++		f.shadow.draw(pix, px, sz.Mul(st.scale))
++		buf, err := w.disp.newBuffer(px.Size(), pix)
++		if err != nil {
++			return err
++		}
++		s.origin = rect.Min
++		C.wl_subsurface_set_position(s.sub, C.int32_t(rect.Min.X), C.int32_t(rect.Min.Y))
++		C.wl_surface_set_buffer_scale(s.surf, C.int32_t(st.scale))
++		in := grip.Intersect(rect).Sub(rect.Min)
++		reg := C.wl_compositor_create_region(w.disp.compositor)
++		C.wl_region_add(reg, C.int32_t(in.Min.X), C.int32_t(in.Min.Y), C.int32_t(in.Dx()), C.int32_t(in.Dy()))
++		C.wl_surface_set_input_region(s.surf, reg)
++		C.wl_region_destroy(reg)
++		s.attach(buf)
++		C.wl_surface_damage(s.surf, 0, 0, C.int32_t(rect.Dx()), C.int32_t(rect.Dy()))
++		C.wl_surface_commit(s.surf)
++	}
++	return nil
++}
++
++func (w *window) hideShadow() {
++	for i := range w.frame.strips {
++		if s := &w.frame.strips[i]; s.surf != nil {
++			s.clear()
++		}
++	}
++}
++
++func (w *window) destroyShadow() {
++	for i := range w.frame.strips {
++		s := &w.frame.strips[i]
++		if s.sub != nil {
++			C.wl_subsurface_destroy(s.sub)
++		}
++		if s.surf != nil {
++			callbackDelete(unsafe.Pointer(s.surf))
++			C.wl_surface_destroy(s.surf)
++		}
++		if s.buf != nil {
++			C.wl_buffer_destroy(s.buf)
++		}
++		*s = shadowStrip{}
++	}
++}
++
++func (w *window) createStrip(s *shadowStrip) error {
++	surf := C.wl_compositor_create_surface(w.disp.compositor)
++	if surf == nil {
++		return fmt.Errorf("wl_compositor_create_surface failed")
++	}
++	sub := C.wl_subcompositor_get_subsurface(w.disp.subcompositor, surf, w.surf)
++	if sub == nil {
++		C.wl_surface_destroy(surf)
++		return fmt.Errorf("wl_subcompositor_get_subsurface failed")
++	}
++	// Subsurfaces are synchronized by default: their changes are applied
++	// with the next frame of the window.
++	C.wl_subsurface_place_below(sub, w.surf)
++	s.surf, s.sub = surf, sub
++	// Pointer events over the strips belong to the window.
++	callbackStore(unsafe.Pointer(surf), w)
++	return nil
++}
++
++func (s *shadowStrip) clear() {
++	s.attach(nil)
++	C.wl_surface_commit(s.surf)
++}
++
++// attach replaces the buffer. The previous one can be destroyed before the
++// compositor releases it, because its storage is never written again.
++func (s *shadowStrip) attach(buf *C.struct_wl_buffer) {
++	C.wl_surface_attach(s.surf, buf, 0, 0)
++	if s.buf != nil {
++		C.wl_buffer_destroy(s.buf)
++	}
++	s.buf = buf
++}
++
++// newBuffer returns a buffer with the premultiplied ARGB pixels pix.
++func (d *wlDisplay) newBuffer(size image.Point, pix []uint32) (*C.struct_wl_buffer, error) {
++	f, err := os.CreateTemp(os.Getenv("XDG_RUNTIME_DIR"), "gio-shadow-")
++	if err != nil {
++		return nil, err
++	}
++	defer f.Close()
++	os.Remove(f.Name())
++	data := unsafe.Slice((*byte)(unsafe.Pointer(&pix[0])), len(pix)*4)
++	if _, err := f.Write(data); err != nil {
++		return nil, err
++	}
++	pool := C.wl_shm_create_pool(d.shm, C.int32_t(f.Fd()), C.int32_t(len(data)))
++	if pool == nil {
++		return nil, fmt.Errorf("wl_shm_create_pool failed")
++	}
++	defer C.wl_shm_pool_destroy(pool)
++	buf := C.wl_shm_pool_create_buffer(pool, 0, C.int32_t(size.X), C.int32_t(size.Y), C.int32_t(size.X*4), C.WL_SHM_FORMAT_ARGB8888)
++	if buf == nil {
++		return nil, fmt.Errorf("wl_shm_pool_create_buffer failed")
++	}
++	return buf, nil
++}
++
++// surfacePos converts a position on surf, the window or a strip of its
++// shadow, to pixels from the window's origin.
++func (w *window) surfacePos(surf *C.struct_wl_surface, x, y C.wl_fixed_t) f32.Point {
++	p := f32.Pt(fromFixed(x), fromFixed(y))
++	for i := range w.frame.strips {
++		if s := &w.frame.strips[i]; s.surf != nil && s.surf == surf {
++			p = p.Add(f32.Pt(float32(s.origin.X), float32(s.origin.Y)))
++		}
++	}
++	return p.Mul(float32(w.scale))
++}
+diff --git a/app/wayland_shadow.go b/app/wayland_shadow.go
+new file mode 100644
+index 0000000..310647e
+--- /dev/null
++++ b/app/wayland_shadow.go
+@@ -0,0 +1,164 @@
++// SPDX-License-Identifier: Unlicense OR MIT
++
++//go:build ((linux && !android) || freebsd) && !nowayland
++
++package app
++
++// lumino patch: shadow of windows with rounded corners. This file computes
++// the pixels, wayland_frame.go puts them on screen.
++
++import (
++	"image"
++	"math"
++)
++
++// shadowLayer is a CSS box-shadow without horizontal offset.
++type shadowLayer struct {
++	dy, blur, spread int
++	alpha            float64
++}
++
++// The shadows of libadwaita's "window.csd", focused and not.
++var (
++	shadowFocused = []shadowLayer{
++		{dy: 2, blur: 8, spread: 2, alpha: 0.13},
++		{dy: 3, blur: 20, spread: 10, alpha: 0.09},
++		{dy: 6, blur: 32, spread: 16, alpha: 0.04},
++		{spread: 1, alpha: 0.005},
++	}
++	shadowUnfocused = []shadowLayer{
++		{dy: 1, blur: 3, spread: 3, alpha: 0.09},
++		{dy: 2, blur: 14, spread: 5, alpha: 0.05},
++		{dy: 4, blur: 28, spread: 12, alpha: 0.03},
++		{spread: 1, alpha: 0.02},
++	}
++)
++
++// shadowMargin is how far shadows reach outside the window.
++const shadowMargin = 32 + 16 + 6
++
++// shadowField is a blurred corner of a layer. Values depend only on the
++// distance from the two nearest edges of the shape, and no more on it from
++// core inwards.
++type shadowField struct {
++	dy, spread, blur, core int
++	stride                 int
++	alpha                  []float32
++}
++
++func newShadowField(l shadowLayer, radius, scale int) *shadowField {
++	f := &shadowField{dy: l.dy * scale, spread: l.spread * scale, blur: l.blur * scale}
++	r := radius*scale + f.spread
++	f.core = r + f.blur
++	f.stride = f.blur + f.core + 1
++	// a gaussian whose deviation is half the blur radius, as CSS says
++	kernel := make([]float64, 2*f.blur+1)
++	sum := 0.0
++	for i := range kernel {
++		d := float64(i - f.blur)
++		kernel[i] = 1
++		if f.blur > 0 {
++			s := float64(f.blur) / 2
++			kernel[i] = math.Exp(-d * d / (2 * s * s))
++		}
++		sum += kernel[i]
++	}
++	// shape(x, y) is the coverage of the corner before blurring
++	shape := func(x, y int) float64 {
++		if x >= r || y >= r {
++			return 1
++		}
++		d := math.Hypot(float64(r)-float64(x)-0.5, float64(r)-float64(y)-0.5)
++		return min(1, max(0, float64(r)-d+0.5))
++	}
++	rows := make([]float64, (r+1)*f.stride)
++	for y := 0; y <= r; y++ {
++		for i := 0; i < f.stride; i++ {
++			v := 0.0
++			for k, g := range kernel {
++				if x := i - f.blur + k - f.blur; x >= 0 {
++					v += g * shape(x, y)
++				}
++			}
++			rows[y*f.stride+i] = v / sum
++		}
++	}
++	f.alpha = make([]float32, f.stride*f.stride)
++	for j := 0; j < f.stride; j++ {
++		for i := 0; i < f.stride; i++ {
++			v := 0.0
++			for k, g := range kernel {
++				if y := j - f.blur + k - f.blur; y >= 0 {
++					v += g * rows[min(y, r)*f.stride+i]
++				}
++			}
++			f.alpha[j*f.stride+i] = float32(v / sum * l.alpha)
++		}
++	}
++	return f
++}
++
++// at returns the opacity at the distances u and v from the edges.
++func (f *shadowField) at(u, v int) float32 {
++	if u < -f.blur || v < -f.blur {
++		return 0
++	}
++	return f.alpha[(min(v, f.core)+f.blur)*f.stride+min(u, f.core)+f.blur]
++}
++
++// windowShadow is the whole shadow of windows with a given radius.
++type windowShadow struct {
++	fields []*shadowField
++	// core is the distance from the edges of the window where the shadow
++	// stops changing along them.
++	core int
++}
++
++func newWindowShadow(layers []shadowLayer, radius, scale int) *windowShadow {
++	s := new(windowShadow)
++	for _, l := range layers {
++		f := newShadowField(l, radius, scale)
++		s.fields = append(s.fields, f)
++		s.core = max(s.core, f.core+f.dy)
++	}
++	return s
++}
++
++// draw fills dst, premultiplied ARGB, with the part r of the shadow of a
++// window of the given size. Coordinates are pixels from the window's origin.
++func (s *windowShadow) draw(dst []uint32, r image.Rectangle, win image.Point) {
++	w := r.Dx()
++	steady := func(y int) bool { return y > s.core && y < win.Y-1-s.core }
++	for y := r.Min.Y; y < r.Max.Y; y++ {
++		row := dst[(y-r.Min.Y)*w:][:w]
++		if y > r.Min.Y && steady(y-1) && steady(y) {
++			copy(row, dst[(y-1-r.Min.Y)*w:][:w])
++			continue
++		}
++		var mid uint32
++		haveMid := false
++		for i := range row {
++			x := r.Min.X + i
++			u := min(x, win.X-1-x)
++			if u > s.core && haveMid {
++				row[i] = mid
++				continue
++			}
++			row[i] = s.pixel(u, y, win.Y-1-y)
++			if u > s.core {
++				mid, haveMid = row[i], true
++			}
++		}
++	}
++}
++
++// pixel composes the layers at the distances side, top and bottom from the
++// edges of the window.
++func (s *windowShadow) pixel(side, top, bottom int) uint32 {
++	through := float32(1)
++	for _, f := range s.fields {
++		v := min(top-f.dy, bottom+f.dy)
++		through *= 1 - f.at(side+f.spread, v+f.spread)
++	}
++	return uint32((1-through)*255+0.5) << 24
++}
+diff --git a/app/window.go b/app/window.go
+index a5558f7..553a0ee 100644
+--- a/app/window.go
++++ b/app/window.go
+@@ -229,7 +229,9 @@ func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
+ 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
+ 	off.Pop()
+ 	w.lastFrame.deco.Add(wrapper)
+-	if err := w.validateAndProcess(w.lastFrame.size, w.lastFrame.sync, wrapper, ack); err != nil {
++	sync := w.lastFrame.sync
++	w.lastFrame.sync = false
++	if err := w.validateAndProcess(w.lastFrame.size, sync, wrapper, ack); err != nil {
+ 		w.destroyGPU()
+ 		w.gpuErr = err
+ 		w.driver.Perform(system.ActionClose)
+@@ -641,7 +643,9 @@ func (w *Window) processEvent(e event.Event) bool {
+ 		offset := w.decorate(e2.FrameEvent, wrapper)
+ 		w.lastFrame.deco = m.Stop()
+ 		w.lastFrame.size = e2.Size
+-		w.lastFrame.sync = e2.Sync
++		// lumino patch: a frame that replaces one not drawn yet must not lose
++		// its request to follow a resize.
++		w.lastFrame.sync = w.lastFrame.sync || e2.Sync
+ 		w.lastFrame.off = offset
+ 		e2.Size = e2.Size.Sub(offset)
+ 		w.coalesced.frame = &e2
+@@ -980,6 +984,19 @@ func Decorated(enabled bool) Option {
+ 	}
+ }
+ 
++// CornerRadius rounds the corners of undecorated windows and gives them a
++// shadow, on desktops that leave both to applications. The radius is in the
++// logical pixels of the desktop, as its own themes express it: the size of
++// text doesn't change it. Windows that are maximized, full screen or tiled
++// keep square corners; [Config].CornerRadius tells the radius in use.
++//
++// CornerRadius is supported on Wayland (lumino patch).
++func CornerRadius(radius int) Option {
++	return func(_ unit.Metric, cnf *Config) {
++		cnf.wantRadius = radius
++	}
++}
++
+ // TopMost windows will be rendered above all other non-top-most windows.
+ //
+ // TopMost windows are supported on macOS, Windows.

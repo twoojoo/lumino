@@ -86,6 +86,7 @@ type wlDisplay struct {
 	wm                *C.struct_xdg_wm_base
 	imm               *C.struct_zwp_text_input_manager_v3
 	shm               *C.struct_wl_shm
+	subcompositor     *C.struct_wl_subcompositor
 	dataDeviceManager *C.struct_wl_data_device_manager
 	decor             *C.struct_zxdg_decoration_manager_v1
 	seat              *wlSeat
@@ -219,6 +220,15 @@ type window struct {
 	lastMovePress time.Duration
 	lastMovePos   f32.Point
 	inCompositor bool        // window is moving or being resized
+	// lumino patch: rounded corners and shadow, see wayland_frame.go.
+	frame     waylandFrame
+	activated bool // the compositor shows the window as active
+	attached  bool // maximized, full screen or tiled
+	// squareOnly is set when the graphics context can't cut corners.
+	squareOnly bool
+	// Surfaces of the last pointer and touch focus: the window or a strip
+	// of its shadow.
+	pointerSurf, touchSurf *C.struct_wl_surface
 
 	clipReads chan transfer.DataEvent
 
@@ -589,7 +599,7 @@ func gio_onToplevelConfigure(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel,
 	w := callbackLoad(data).(*window)
 	// kubeon patch: track maximized/fullscreen state changes initiated by
 	// the compositor (keyboard shortcuts, drag-to-top, drag-to-restore).
-	maximized, fullscreen, activated := false, false, false
+	maximized, fullscreen, activated, tiled := false, false, false, false
 	if states != nil && states.size > 0 {
 		n := int(states.size) / 4
 		for _, st := range unsafe.Slice((*C.uint32_t)(states.data), n) {
@@ -600,9 +610,13 @@ func gio_onToplevelConfigure(data unsafe.Pointer, topLvl *C.struct_xdg_toplevel,
 				fullscreen = true
 			case C.XDG_TOPLEVEL_STATE_ACTIVATED:
 				activated = true
+			case C.XDG_TOPLEVEL_STATE_TILED_LEFT, C.XDG_TOPLEVEL_STATE_TILED_RIGHT,
+				C.XDG_TOPLEVEL_STATE_TILED_TOP, C.XDG_TOPLEVEL_STATE_TILED_BOTTOM:
+				tiled = true
 			}
 		}
 	}
+	w.activated, w.attached = activated, maximized || fullscreen || tiled
 	prevMode := w.config.Mode
 	switch {
 	case fullscreen:
@@ -764,7 +778,10 @@ func gio_onRegistryGlobal(data unsafe.Pointer, reg *C.struct_wl_registry, name C
 	case "wl_shm":
 		d.shm = (*C.struct_wl_shm)(C.wl_registry_bind(reg, name, &C.wl_shm_interface, 1))
 	case "xdg_wm_base":
-		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, 1))
+		// lumino patch: version 2 adds the tiled states.
+		d.wm = (*C.struct_xdg_wm_base)(C.wl_registry_bind(reg, name, &C.xdg_wm_base_interface, min(version, 2)))
+	case "wl_subcompositor":
+		d.subcompositor = (*C.struct_wl_subcompositor)(C.wl_registry_bind(reg, name, &C.wl_subcompositor_interface, 1))
 	case "zxdg_decoration_manager_v1":
 		d.decor = (*C.struct_zxdg_decoration_manager_v1)(C.wl_registry_bind(reg, name, &C.zxdg_decoration_manager_v1_interface, 1))
 	case "zwp_text_input_manager_v3":
@@ -857,10 +874,8 @@ func gio_onTouchDown(data unsafe.Pointer, touch *C.struct_wl_touch, serial, t C.
 	s.serial = serial
 	w := callbackLoad(unsafe.Pointer(surf)).(*window)
 	s.touchFoci[id] = w
-	w.lastTouch = f32.Point{
-		X: fromFixed(x) * float32(w.scale),
-		Y: fromFixed(y) * float32(w.scale),
-	}
+	w.touchSurf = surf
+	w.lastTouch = w.surfacePos(w.touchSurf, x, y)
 	w.ProcessEvent(pointer.Event{
 		Kind:      pointer.Press,
 		Source:    pointer.Touch,
@@ -891,10 +906,7 @@ func gio_onTouchUp(data unsafe.Pointer, touch *C.struct_wl_touch, serial, t C.ui
 func gio_onTouchMotion(data unsafe.Pointer, touch *C.struct_wl_touch, t C.uint32_t, id C.int32_t, x, y C.wl_fixed_t) {
 	s := callbackLoad(data).(*wlSeat)
 	w := s.touchFoci[id]
-	w.lastTouch = f32.Point{
-		X: fromFixed(x) * float32(w.scale),
-		Y: fromFixed(y) * float32(w.scale),
-	}
+	w.lastTouch = w.surfacePos(w.touchSurf, x, y)
 	w.ProcessEvent(pointer.Event{
 		Kind:      pointer.Move,
 		Position:  w.lastTouch,
@@ -928,9 +940,11 @@ func gio_onPointerEnter(data unsafe.Pointer, pointer *C.struct_wl_pointer, seria
 	s.pointerSerial = serial
 	w := callbackLoad(unsafe.Pointer(surf)).(*window)
 	s.pointerFocus = w
-	w.setCursor(pointer, serial)
 	// kubeon: scale like onPointerMotion (HiDPI double-click detection)
-	w.lastPos = f32.Point{X: fromFixed(x) * float32(w.scale), Y: fromFixed(y) * float32(w.scale)}
+	w.pointerSurf = surf
+	w.lastPos = w.surfacePos(surf, x, y)
+	w.cursor.system, _ = w.systemGesture()
+	w.setCursor(pointer, serial)
 }
 
 //export gio_onPointerLeave
@@ -1154,6 +1168,7 @@ func (w *window) Configure(options []Option) {
 	cnf := w.config
 	cnf.apply(cfg, options)
 	w.config.decoHeight = cnf.decoHeight
+	w.config.wantRadius = cnf.wantRadius
 
 	switch cnf.Mode {
 	case Fullscreen:
@@ -1646,6 +1661,7 @@ func (w *window) destroy() {
 	if w.cursor.theme != nil {
 		C.wl_cursor_theme_destroy(w.cursor.theme)
 	}
+	w.destroyShadow()
 	if w.topLvl != nil {
 		C.xdg_toplevel_destroy(w.topLvl)
 	}
@@ -1929,10 +1945,7 @@ func (w *window) flushScroll() {
 
 func (w *window) onPointerMotion(x, y C.wl_fixed_t, t C.uint32_t) {
 	w.flushScroll()
-	w.lastPos = f32.Point{
-		X: fromFixed(x) * float32(w.scale),
-		Y: fromFixed(y) * float32(w.scale),
-	}
+	w.lastPos = w.surfacePos(w.pointerSurf, x, y)
 	w.ProcessEvent(pointer.Event{
 		Kind:      pointer.Move,
 		Position:  w.lastPos,
@@ -1961,6 +1974,15 @@ func (w *window) systemGesture() (*C.struct_wl_cursor, C.uint32_t) {
 	south := y >= size.Y-border
 	west := x <= border
 	east := x >= size.X-border
+	if r := w.cornerRadius() * w.scale; r > 0 {
+		// lumino patch: what is left out of rounded corners resizes the
+		// window, and near them so do the edges diagonally.
+		dx, dy := max(r-x, x-(size.X-1-r)), max(r-y, y-(size.Y-1-r))
+		if dx > 0 && dy > 0 && (north || south || west || east || dx*dx+dy*dy > r*r) {
+			north, south = y < size.Y/2, y >= size.Y/2
+			west, east = x < size.X/2, x >= size.X/2
+		}
+	}
 
 	switch {
 	default:
@@ -1988,7 +2010,13 @@ func (w *window) systemGesture() (*C.struct_wl_cursor, C.uint32_t) {
 
 func (w *window) updateOpaqueRegion() {
 	reg := C.wl_compositor_create_region(w.disp.compositor)
-	C.wl_region_add(reg, 0, 0, C.int32_t(w.size.X), C.int32_t(w.size.Y))
+	if r := w.cornerRadius(); r > 0 {
+		// lumino patch: rounded corners are transparent.
+		C.wl_region_add(reg, 0, C.int32_t(r), C.int32_t(w.size.X), C.int32_t(w.size.Y-2*r))
+		C.wl_region_add(reg, C.int32_t(r), 0, C.int32_t(w.size.X-2*r), C.int32_t(w.size.Y))
+	} else {
+		C.wl_region_add(reg, 0, 0, C.int32_t(w.size.X), C.int32_t(w.size.Y))
+	}
 	C.wl_surface_set_opaque_region(w.surf, reg)
 	C.wl_region_destroy(reg)
 }
@@ -2043,6 +2071,7 @@ func (w *window) draw(sync bool) {
 	if !redrawAnim && !sync {
 		return
 	}
+	w.updateFrame()
 	if anim {
 		w.lastFrameCallback = C.wl_surface_frame(w.surf)
 		// Use the surface as listener data for gio_onFrameDone.
@@ -2165,6 +2194,7 @@ func (w *window) NewContext() (context, error) {
 	if f := newWaylandVulkanContext; f != nil {
 		c, err := f(w)
 		if err == nil {
+			w.squareOnly = true // lumino patch: only the EGL context cuts corners
 			return c, nil
 		}
 		firstErr = err
@@ -2258,6 +2288,9 @@ func (d *wlDisplay) destroy() {
 	}
 	if d.shm != nil {
 		C.wl_shm_destroy(d.shm)
+	}
+	if d.subcompositor != nil {
+		C.wl_subcompositor_destroy(d.subcompositor)
 	}
 	if d.compositor != nil {
 		C.wl_compositor_destroy(d.compositor)

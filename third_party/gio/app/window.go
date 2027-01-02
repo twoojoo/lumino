@@ -229,7 +229,9 @@ func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
 	off.Pop()
 	w.lastFrame.deco.Add(wrapper)
-	if err := w.validateAndProcess(w.lastFrame.size, w.lastFrame.sync, wrapper, ack); err != nil {
+	sync := w.lastFrame.sync
+	w.lastFrame.sync = false
+	if err := w.validateAndProcess(w.lastFrame.size, sync, wrapper, ack); err != nil {
 		w.destroyGPU()
 		w.gpuErr = err
 		w.driver.Perform(system.ActionClose)
@@ -641,7 +643,9 @@ func (w *Window) processEvent(e event.Event) bool {
 		offset := w.decorate(e2.FrameEvent, wrapper)
 		w.lastFrame.deco = m.Stop()
 		w.lastFrame.size = e2.Size
-		w.lastFrame.sync = e2.Sync
+		// lumino patch: a frame that replaces one not drawn yet must not lose
+		// its request to follow a resize.
+		w.lastFrame.sync = w.lastFrame.sync || e2.Sync
 		w.lastFrame.off = offset
 		e2.Size = e2.Size.Sub(offset)
 		w.coalesced.frame = &e2
@@ -977,6 +981,19 @@ func CustomRenderer(custom bool) Option {
 func Decorated(enabled bool) Option {
 	return func(_ unit.Metric, cnf *Config) {
 		cnf.Decorated = enabled
+	}
+}
+
+// CornerRadius rounds the corners of undecorated windows and gives them a
+// shadow, on desktops that leave both to applications. The radius is in the
+// logical pixels of the desktop, as its own themes express it: the size of
+// text doesn't change it. Windows that are maximized, full screen or tiled
+// keep square corners; [Config].CornerRadius tells the radius in use.
+//
+// CornerRadius is supported on Wayland (lumino patch).
+func CornerRadius(radius int) Option {
+	return func(_ unit.Metric, cnf *Config) {
+		cnf.wantRadius = radius
 	}
 }
 
